@@ -9,6 +9,7 @@ import { READ, STATUS, UNCOMMITTED, LABEL, logArgs, parseLog, parseStatus, withU
   menuFor, menuHeight, fileArgs, joinFiles, diffArgs, diffRows } from "./git.js";
 import { perform, openDialog, showChanges } from "./act.js";
 import { icon } from "./menu.js";
+import { showInGitview, viewOf } from "./gitview.js";
 import { available, check, openUpdate, newer } from "./update.js";
 import { depthOf, unsearched, findArgs, parseFound, REPO_STATUS, LATEST_TAG, FETCH, REMOTES, fetchable, parseRepoStatus, parseRemotes, webUrl, syncOf } from "./repos.js";
 
@@ -572,13 +573,20 @@ export class Graph {
     });
   }
 
+  // gitview's diff pane shows it when gitview is installed (as the Changes panel does), else the strip below.
   openDiff(commit, file, cx) {
-    this.diff = { path: file.path, rows: null, width: 300 };
-    const hash = commit.hash;
+    const hash = commit.hash, tab = focused()?.tab ?? null;
+    const view = viewOf({ root: this.root, on: this.on, commit, file, change: commit.uncommitted ? this.files.find((f) => f.path === file.path) : null });
     cx.spawn(async (cx) => {
+      try {
+        if (await showInGitview(tab, view)) { this.diff = null; return cx.notify(); }
+      } catch (e) { notify({ title: "Git", body: `Can't open gitview's diff: ${e?.message ?? e}`, level: "warning" }); }
+      if (this.selected !== hash) return;
+      this.diff = { path: file.path, rows: null, width: 300 };
+      cx.notify();
       let rows;
       try {
-        if (commit.uncommitted && file.untracked) {
+        if (view.kind === "untracked") {
           const text = await readTextFile(`${this.root}/${file.path}`, { on: this.on }).catch(() => null);
           rows = text === null || text.includes("\0") ? [{ kind: "", text: "Binary or unreadable file" }]
             : diffRows(`@@ -0,0 +1 @@\n${text.slice(0, 400000).split("\n").slice(0, 3000).map((l) => `+${l}`).join("\n")}`);
@@ -593,7 +601,6 @@ export class Graph {
       }
       cx.notify();
     });
-    cx.notify();
   }
 
   // ---- drawing
