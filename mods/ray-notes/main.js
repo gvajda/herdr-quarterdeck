@@ -12,6 +12,24 @@ import { ringColor, ringOut, ringProbe } from "./focus-ring.js";
 
 const SAVE_MS = 1000;
 const RELOAD_MS = 3000;
+// LOCAL EDIT (2026-11-28): the save dot. Typing saves every second, so "unsaved" only shows
+// when a save is stuck this long; the dot doesn't change on pauses while writing.
+const UNSAVED_SHOW_MS = 3000;
+const DOT_SAVED = 0.25, DOT_UNSAVED = 0.7, FADE_MS = 1500, STEP_MS = 50;
+// Steps the dot toward its target. ponytail: hand-stepped because .transition() doesn't animate in
+// this Herdr build (checked 2026-11-28); swap for .transition("opacity", FADE_MS) once it does.
+function fadeDot(view, target, cx) {
+  if (view.fading || view.dot === target) return;
+  view.fading = true;
+  const step = (cx) => {
+    const d = ((DOT_UNSAVED - DOT_SAVED) * STEP_MS) / FADE_MS;
+    view.dot = target > view.dot ? Math.min(target, view.dot + d) : Math.max(target, view.dot - d);
+    cx.notify();
+    if (view.dot === target) view.fading = false;
+    else cx.timer.after(STEP_MS, step);
+  };
+  cx.timer.after(STEP_MS, step);
+}
 const folder = () => `${appHome()}/ray-notes`;
 
 // "/Users/me/dev/app" -> "Users_me_dev_app.md"; a space on another machine is
@@ -31,6 +49,8 @@ export default class Notes extends View {
     this.loading = false;
     this.dirty = false;
     this.error = null;
+    this.dirtySince = null; // when the oldest unsaved change was typed
+    this.dot = DOT_SAVED;
     const t = theme();
     this.editor = EditorState.new({
       language: "markdown",
@@ -44,11 +64,14 @@ export default class Notes extends View {
     });
     this.editor.on("change", (_e, cx) => {
       if (this.loading) return;
+      this.dirtySince ??= Date.now();
       this.dirty = true;
       cx.notify();
     });
     cx.timer.every(SAVE_MS, (cx) => {
       if (this.dirty) cx.spawn(async (cx) => { await this.save(); cx.notify(); });
+      const stuck = this.dirtySince !== null && Date.now() - this.dirtySince >= UNSAVED_SHOW_MS;
+      fadeDot(this, stuck ? DOT_UNSAVED : DOT_SAVED, cx);
     });
     // The panel and the window can both be open on the same note: one that
     // isn't being typed in picks up what the other saved.
@@ -74,7 +97,7 @@ export default class Notes extends View {
     if (!this.file || !this.dirty) return;
     this.dirty = false;
     const text = this.editor.value();
-    if (text === (this.disk ?? "")) return;
+    if (text === (this.disk ?? "")) { this.dirtySince = null; return; }
     try {
       await fs.mkdir(folder(), { recursive: true });
       try {
@@ -85,6 +108,7 @@ export default class Notes extends View {
       }
       this.disk = text;
       this.error = null;
+      this.dirtySince = this.dirty ? Date.now() : null; // typed during the write: counts from now
     } catch (error) {
       this.dirty = true;
       this.error = String(error);
@@ -107,6 +131,7 @@ export default class Notes extends View {
       this.editor.set_value(disk ?? "");
       this.loading = false;
       this.dirty = false;
+      this.dirtySince = null;
       this.pending = undefined;
       cx.notify();
     });
@@ -120,7 +145,8 @@ export default class Notes extends View {
     const t = theme();
     const space = spaces().find((s) => s.active);
     if ((space ? fileFor(space) : null) !== this.file) this.switchTo(space, cx);
-    const state = this.error ? tr("Not saved") : this.dirty ? tr("Editing…") : "";
+    // LOCAL EDIT (2026-11-28): a steady dot (fadeDot) replaces "Editing…" text that blinked on every pause.
+    const state = this.error ? tr("Not saved") : "";
     return v_flex()
       .id("ray-notes")
       .size_full()
@@ -136,6 +162,9 @@ export default class Notes extends View {
         .child(div().flex_none().font_semibold().child(tr("Notes")))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(space?.name ?? ""))
         .child(div().flex_none().text_size(12).text_color(this.error ? t.blocked : t.dim).when(Boolean(this.error), (el) => el.id("note-error").tooltip(this.error)).child(state))
+        .when(!this.error, (el) => el.child(div().id("note-saved").flex_none().size(6).rounded(3).bg(t.muted)
+          .opacity(this.dot)
+          .tooltip(this.dot > DOT_SAVED ? tr("Unsaved changes") : tr("Saved"))))
         // Opened on its own (mod.open), it is a window and gets a ✕.
         .when(Boolean(props()?.overlay), (el) => el.child(div().id("close").flex_none().size(24).flex().items_center().justify_center().rounded(6)
           .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
