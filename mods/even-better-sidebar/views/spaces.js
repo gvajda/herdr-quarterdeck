@@ -327,8 +327,8 @@ export class Spaces {
 
   // A pinned or closed place's row: click to reopen it. A pinned one can be unpinned (it moves
   // to recently closed); a closed one pinned or dropped.
-  placeRow(p, i, kind, t) {
-    const remote = kind === "recent" && p.machine;
+  placeRow(p, i, kind, t, grouped = false) {
+    const remote = kind === "recent" && p.machine && !grouped;
     const button = (id, icon, label, onClick) =>
       still(IconButton({ id: `${kind}-${id}-${i}`, icon, label, iconSize: 12, muted: true, onClick }));
     return h_flex()
@@ -367,7 +367,28 @@ export class Spaces {
         cx.notify();
       },
     });
-    return this.recentFolded ? [head] : [head, ...list.map((p, i) => this.placeRow(p, i, "recent", t))];
+    if (this.recentFolded) return [head];
+    const rows = list.map((p, i) => [p.machine ?? null, this.placeRow(p, i, "recent", t, true)]);
+    const ms = [...new Set(rows.map(([m]) => m))].sort((a, b) => (a === null ? -1 : b === null ? 1 : a.localeCompare(b)));
+    // Only this computer's: no machine headings, as in the list above.
+    if (ms.length === 1 && ms[0] === null) return [head, ...rows.map(([, r]) => r)];
+    return [head, ...ms.flatMap((m) => [this.closedMachineLabel(m, t), ...rows.filter(([k]) => k === m).map(([, r]) => r)])];
+  }
+
+  // A machine's heading inside Recently closed: the open list's icon and name, quieter.
+  closedMachineLabel(m, t) {
+    return h_flex()
+      .id(`recent-machine-${m ?? "local"}`)
+      .h(24)
+      .mt(4)
+      .flex_none()
+      .px(8)
+      .gap(7)
+      .items_center()
+      .text_size(TEXT.caption)
+      .text_color(t.dim)
+      .child(Icon(m ? "server" : "monitor", 12))
+      .child(div().min_w(0).truncate().font_semibold().child((m ?? "This computer").toUpperCase()));
   }
 
   // Places whose git could have changed: new ones (a new space, a cd), where a
