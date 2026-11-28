@@ -1,0 +1,44 @@
+diff --color -ru a/mods/better-search/model.js b/mods/better-search/model.js
+--- a/mods/better-search/model.js	2026-11-28 18:49:31
++++ b/mods/better-search/model.js	2026-11-28 18:49:31
+@@ -85,6 +85,18 @@
+ 
+ const where = (space) => [space.name, machineOf(space)].filter(Boolean).join(" · ");
+ 
++// ponytail: local patch (Quarterdeck): a tab's name as Herdr's tab bar and the sidebar show it.
++// A tab nobody named is called by its number ("1"); there, and for a tab named after its program,
++// the agent's live title stands in when it says something (not a path, address or the program).
++const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
++export function shownName(tab, a) {
++  const prog = a?.program?.name;
++  const live = clean(a?.title);
++  const path = /^[~/]|^[A-Za-z]:\\/.test((a?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
++  const telling = live && live !== a?.address && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== a?.program?.key;
++  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
++}
++
+ // Every open tab in one list: the ones that need you first, then in space and tab order. Each
+ // says what runs in it (or, when its agent waits, what it asks) and, on the right, its space.
+ export function tabRows({ spaces, agents, teamOf = () => 0, asks = {}, last = null }, q) {
+@@ -96,8 +108,8 @@
+       return {
+         kind: "tab",
+         id: tab.id,
+-        title: tab.name,
+-        words: [space.name, machineOf(space), programs(mine)].filter(Boolean).join(" "),
++        title: shownName(tab, mine[0]),
++        words: [tab.name, space.name, machineOf(space), programs(mine)].filter(Boolean).join(" "),
+         sub: asking ? asks[asking.address] : programs(mine) + (team ? `  +${team}` : ""),
+         ask: Boolean(asking),
+         detail: where(space),
+@@ -124,8 +136,8 @@
+       return {
+         kind: "agent",
+         id: a.address,
+-        title: a.tab_name || a.title || a.address,
+-        words: `${a.space_name} ${a.program?.name ?? ""} ${a.app ?? ""} ${a.title ?? ""}`,
++        title: (tabs.get(a.tab) ? shownName(tabs.get(a.tab), a) : a.tab_name) || a.title || a.address,
++        words: `${a.tab_name ?? ""} ${a.space_name} ${a.program?.name ?? ""} ${a.app ?? ""} ${a.title ?? ""}`,
+         sub: ask || (a.program?.name ?? "agent"),
+         ask: Boolean(ask),
+         detail: a.space_name,
