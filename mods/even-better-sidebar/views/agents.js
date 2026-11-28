@@ -16,6 +16,7 @@ import {
   setAgentOrder,
   window,
   layout,
+  nextCommand,
 } from "herdr";
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
@@ -193,6 +194,17 @@ export class Agents {
     // Agents marked unread, like an email: they show blue until opened again.
     this.unread = new Set(JSON.parse(localStorage.getItem("unread") ?? "[]"));
     this.lastFocus = undefined;
+    // even-better-sidebar.unread (cmd-shift-u in keys.json): the shown agent's unread mark,
+    // on or off, as its status circle's click does. It stays until the agent is opened again.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) !== "unread") continue;
+        const shown = allAgents().find((a) => a.focused)?.address;
+        if (!shown) continue;
+        this.setUnread(shown, !this.unread.has(shown));
+        cx.notify();
+      }
+    });
     watchClaude(cx);
     // The spaces view reports problems with the settings; this one only needs the name.
     cx.spawn(async (cx) => {
