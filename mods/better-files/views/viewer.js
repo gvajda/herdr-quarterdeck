@@ -12,6 +12,7 @@ import {
   hunkKey,
   isImage,
   isMarkdown,
+  REFERENCE,
   languageOf,
   markdownBlocks,
   parentOf,
@@ -20,9 +21,9 @@ import {
   toggleTaskLine,
   viewable,
 } from "../files/model.js";
-import { WHOLE_FILE_LINES, fenceLanguage, highlightLines, languageOf as lexerLanguage, syntaxColors, tokenizeLine } from "../syntax.js";
+import { WHOLE_FILE_LINES, fenceLanguage, languageOf as lexerLanguage, syntaxColors, tokenizeLine } from "../syntax.js";
 import { viewerEntries } from "../actions/open.js";
-import { BUSY, pickCopyImage, pickRemoteWrite, pickRm } from "../files/shell.js";
+import { BUSY, pickCopyImage, pickFetchImage, pickRemoteWrite, pickRm } from "../files/shell.js";
 import { editorId, foundEditors } from "../actions/outside.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
 import { TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, TextButton, codeFont, codeSize } from "./ui.js";
@@ -32,6 +33,8 @@ const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll
 const LINE_COLUMNS = 6; // The number column and a margin, in the same units.
 const rowHeight = () => Math.round(codeSize() * 1.6);
 const REMOVED_ROW = 8;
+const COLOR_CHARS = 4000;
+const COLOR_TICK_MS = 16;
 
 // Copies go in a hidden folder: saving any other file in a mod's folder makes Herdr reload
 // the mod, which threw the tree away on every picture opened. The copy itself, and how it's
@@ -39,16 +42,6 @@ const REMOVED_ROW = 8;
 const CACHE = "mods/better-files/.cache";
 const extension = (path) => path.split(".").pop().toLowerCase();
 const absolute = (copy) => (copy ? `${appHome()}/${copy}` : "");
-// $1 a picture's web address, $2 its copy without an extension. A copy under a day old is used
-// as it is; otherwise it's downloaded (5 MB and 20 s at most) and named by the type the server
-// gives, which is how a badge with no extension in its address is known as SVG. A download that
-// fails leaves its `.part`, which the next try writes over. Prints the copy's path. Its name is
-// kept when it's downloaded again, so Herdr may show the old bytes until it restarts: a badge.
-const FETCH_IMAGE = `for c in "$2".*; do case "$c" in *.part) continue;; esac; [ -f "$c" ] && [ -n "$(find "$c" -mmin -1440)" ] && { printf %s "$c"; exit 0; }; done
-mkdir -p -- "$(dirname -- "$2")" && t="$2.part" || exit 1
-type=$(curl -fsSL --max-time 20 --max-filesize 5000000 -o "$t" -w '%{content_type}' -- "$1") || exit 1
-case "$type" in *svg*) e=svg;; *png*) e=png;; *jpeg*|*jpg*) e=jpg;; *gif*) e=gif;; *webp*) e=webp;; *) exit 1;; esac
-mv -f -- "$t" "$2.$e" && printf %s "$2.$e"`;
 const COPIED_MS = 1500;
 const SAVE_MS = 600; // Quiet time after typing before an edit is saved.
 
@@ -58,16 +51,6 @@ const webName = (url) => {
   for (let i = 0; i < url.length; i++) hash = Math.imul(hash ^ url.charCodeAt(i), 16777619);
   return `web-${(hash >>> 0).toString(16)}`;
 };
-
-// A code block's lines as runs, coloured once per block; a huge one, or one the lexer fails
-// on, stays plain.
-function codeRuns(block) {
-  const lines = block.text.split("\n");
-  try {
-    if (lines.length <= WHOLE_FILE_LINES) return highlightLines(lines, fenceLanguage(block.lang));
-  } catch {}
-  return lines.map((line) => [{ text: line, kind: null }]);
-}
 
 export const viewerMethods = {
   // What this tab shows: the registry, then what it was opened with, after a restart.
@@ -109,12 +92,17 @@ export const viewerMethods = {
   },
 
   syncViewer(cx) {
+    this.retryCleanup(cx);
     this.claimTab();
     const file = this.viewerEntry()?.file ?? this.viewerFile;
     if (!file) return;
-    if (file.path !== this.file?.path) {
+    if (file.path !== this.file?.path || file.root !== this.file?.root || file.on !== this.file?.on) {
       this.leaveEdit(cx, true);
-      this.file = file;
+      this.file = { ...file };
+      this.imageShown = null;
+      this.imageFor = null;
+      this.reading = null;
+      this.diffing = null;
       this.text = undefined;
       this.problem = null;
       this.code?.release();
@@ -126,6 +114,7 @@ export const viewerMethods = {
       cx.notify();
     }
     this.publishHead();
+    this.colorStep(cx);
   },
 
   // Asked on every check, not just when the text changes: a commit clears marks without
@@ -133,7 +122,7 @@ export const viewerMethods = {
   readHunks(cx) {
     const file = this.file;
     if (!file || !this.gutterOn || this.diffing || isImage(file.path)) return;
-    this.diffing = true;
+    this.diffing = file;
     cx.spawn(async (cx) => {
       const git = (args) =>
         exec("git", ["--no-optional-locks", ...args], { cwd: file.root, on: file.on }).catch(() => null);
@@ -145,8 +134,8 @@ export const viewerMethods = {
         const diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", file.path]);
         if (diff?.code === 0) marks = parseHunks(diff.stdout);
       }
-      this.diffing = false;
-      if (this.file?.path !== file.path) return;
+      if (this.diffing === file) this.diffing = null;
+      if (this.file !== file) return;
       if (JSON.stringify(marks) !== JSON.stringify(this.hunks)) {
         this.hunks = marks;
         cx.notify();
@@ -156,10 +145,11 @@ export const viewerMethods = {
 
   // Only a real change touches the view, so the place you're reading stays put.
   readFile(cx) {
+    if (this.closed) return;
     const file = this.file;
     if (file && isImage(file.path)) return this.readImage(cx);
     if (!file || this.reading) return;
-    this.reading = true;
+    this.reading = file;
     cx.spawn(async (cx) => {
       let shown, raw;
       try {
@@ -168,8 +158,8 @@ export const viewerMethods = {
       } catch {
         shown = { problem: "This file can't be shown: it's too large, or can't be read." };
       }
-      this.reading = false;
-      if (this.file?.path !== file.path) return;
+      if (this.reading === file) this.reading = null;
+      if (this.file !== file) return;
       if (shown.problem) {
         this.problem = shown.problem;
         this.text = undefined;
@@ -321,24 +311,63 @@ export const viewerMethods = {
   },
 
   // Coloured once per version too, top to bottom, so a comment or string opened on one
-  // line is still one on the next. A huge file, or one the lexer fails on, gets no runs
-  // here: its rows are coloured one at a time as they're drawn (`rowRuns`). The runs are
-  // kept only once they're complete, so a row never shows another file's text.
+  // line is still one on the next, in steps by `colorStep`. Until those finish, and for a
+  // huge file or one the lexer fails on, there are no runs here: rows are coloured one at a
+  // time as they're drawn (`rowRuns`). The runs are kept only once they're complete, so a row
+  // never shows another file's text.
   lineRuns(lines) {
     // Keyed on the path too: two files with the same text share `lines`, not a language.
     if (this.runsFor !== lines || this.runsPath !== this.file.path) {
-      let runs = null;
-      if (lines.length <= WHOLE_FILE_LINES) {
-        try {
-          runs = highlightLines(lines, lexerLanguage(this.file.path));
-          if (codeLike(lexerLanguage(this.file.path))) runs = rainbowRuns(runs, lines, this.rainbowOn);
-        } catch {}
-      }
-      this.runs = runs;
+      const path = this.file.path;
+      this.runs = null;
       this.runsFor = lines;
-      this.runsPath = this.file.path;
+      this.runsPath = path;
+      if (lines.length <= WHOLE_FILE_LINES)
+        this.colorLater(lines, lexerLanguage(path), {
+          live: () => this.runsFor === lines && this.runsPath === path,
+          done: (runs) => (this.runs = codeLike(lexerLanguage(path)) ? rainbowRuns(runs, lines, this.rainbowOn) : runs),
+        });
     }
     return this.runs;
+  },
+
+  colorLater(lines, language, { live, done }) {
+    (this.colorJobs ??= []).push({ lines, language, live, done, runs: [], state: null });
+  },
+
+  colorStep(cx) {
+    const jobs = this.colorJobs;
+    if (this.colorQueued || !jobs?.length) return;
+    let budget = COLOR_CHARS;
+    while (budget > 0 && jobs.length) {
+      const job = jobs[0];
+      if (!job.live()) {
+        jobs.shift();
+        continue;
+      }
+      try {
+        while (budget > 0 && job.runs.length < job.lines.length) {
+          const line = job.lines[job.runs.length];
+          const result = tokenizeLine(line, job.language, job.state);
+          job.state = result.state;
+          job.runs.push(result.runs);
+          budget -= line.length + 1;
+        }
+      } catch {
+        jobs.shift();
+        continue;
+      }
+      if (job.runs.length < job.lines.length) break;
+      jobs.shift();
+      job.done(job.runs);
+      cx.notify();
+    }
+    if (!jobs.length) return;
+    this.colorQueued = true;
+    cx.timer.after(COLOR_TICK_MS, (cx) => {
+      this.colorQueued = false;
+      this.colorStep(cx);
+    });
   },
 
   // One row's runs: from the whole-file pass when there is one, else that line on its own.
@@ -662,36 +691,60 @@ export const viewerMethods = {
 
   // Removes copies this tab made, given as paths under Herdr's folder.
   async dropCopies(copies) {
-    if (!copies.length) return;
-    const { program, args } = pickRm(copies.map(absolute), window()?.platform);
-    await exec(program, args, {}).catch(() => {});
+    if (!copies.length) return true;
+    let removed = true;
+    for (let i = 0; i < copies.length; i += 32) {
+      const { program, args } = pickRm(copies.slice(i, i + 32).map(absolute), window()?.platform);
+      const result = await exec(program, args, { timeout: 10000 }).catch(() => null);
+      if (result?.code !== 0) removed = false;
+    }
+    return removed;
   },
 
   // Herdr only loads images from under its own folder, so the file is shown through a copy
   // in this mod's cache, named for what's in it. The copy it replaces goes once it's in.
   readImage(cx) {
+    if (this.closed) return;
     const file = this.file;
-    if (file.on || this.reading) return;
+    if (file.on || this.imageReading) return;
     if (this.imageFor !== file.path) {
       this.imageFor = file.path;
       this.imageShown = null;
     }
-    this.reading = true;
+    this.imageReading = file;
     cx.spawn(async (cx) => {
-      const { program, args } = pickCopyImage(file.path, absolute(CACHE), this.viewerId, extension(file.path), absolute(this.imageCopy), window()?.platform);
-      const result = await exec(program, args, {}).catch(() => null);
-      this.reading = false;
+      const { program, args } = pickCopyImage(file.path, absolute(CACHE), this.viewerId, extension(file.path), absolute(this.imageCopy), window()?.platform, Boolean(this.imageCopy));
+      const result = await exec(program, args, { timeout: 10000 }).catch(() => null);
       const copy = result?.code === 0 ? `${CACHE}/${result.stdout.trim()}` : null;
-      // Kept even when the tab has moved on, so the next copy replaces it; a closed tab's goes now.
-      if (copy) this.imageCopy = copy;
-      if (copy && this.closed) return this.dropCopies([copy]);
-      if (this.file?.path !== file.path || result?.code === BUSY) return;
-      const problem = copy ? null : `This file is no longer available: ${file.path}`;
-      if (problem !== this.problem || copy !== this.imageShown) {
-        this.problem = problem;
-        this.imageShown = copy;
-        cx.notify();
+      if (copy) {
+        this.imageCopies ??= new Set();
+        this.imageCopies.add(copy);
       }
+      if (!this.closed && this.file === file && result?.code !== BUSY) {
+        const problem = copy ? null : `This file is no longer available: ${file.path}`;
+        if (problem !== this.problem || copy !== this.imageShown) {
+          this.problem = problem;
+          this.imageShown = copy;
+          cx.notify();
+        }
+      }
+      const obsolete = [...(this.imageCopies ?? [])].filter(path => this.closed || path !== this.imageShown);
+      const batch = obsolete.slice(0, 32);
+      const deferred = obsolete.slice(32);
+      for (const path of batch) {
+        const removed = await this.dropCopies([path]);
+        this.imageCopies.delete(path);
+        if (!removed) {
+          if (this.closed) deferred.push(path);
+          else this.imageCopies.add(path);
+        }
+      }
+      this.queueCleanup(deferred);
+      for (const path of deferred) this.imageCopies.delete(path);
+      this.imageCopy = this.imageShown;
+      if (this.imageReading === file) this.imageReading = null;
+      if (this.closed) this.releaseCacheOwner();
+      if (!this.closed && this.file !== file && this.file && isImage(this.file.path)) this.readImage(cx);
     });
   },
 
@@ -742,6 +795,7 @@ export const viewerMethods = {
   // web is downloaded once per tab, and kept for a day under a name of its address, so every
   // tab shares it.
   readMarkdownImages(cx) {
+    if (this.closed) return;
     const file = this.file;
     if (!file || !isMarkdown(file.path) || this.text === undefined) return;
     this.markdownCopies ??= new Map();
@@ -755,7 +809,8 @@ export const viewerMethods = {
       if (url) {
         const base = absolute(`${CACHE}/${webName(url)}`);
         cx.spawn(async (cx) => {
-          const result = await exec("sh", ["-c", FETCH_IMAGE, "fetch-image", url, base], {}).catch(() => null);
+          const { program, args } = pickFetchImage(url, base, window()?.platform);
+          const result = await exec(program, args, {}).catch(() => null);
           this.markdownCopying.delete(key);
           const copy = result?.code === 0 ? result.stdout.trim() : "";
           if (copy.startsWith(`${appHome()}/`)) this.markdownCopies.set(key, copy.slice(appHome().length + 1));
@@ -766,14 +821,20 @@ export const viewerMethods = {
       }
       if (!this.markdownSlots.has(path)) this.markdownSlots.set(path, this.markdownSlots.size + 1);
       const start = `${this.viewerId}-m${this.markdownSlots.get(path)}`;
+      this.markdownLocalPending ??= new Set();
+      this.markdownLocalPending.add(path);
       cx.spawn(async (cx) => {
         const old = this.markdownCopies.get(path);
         const { program, args } = pickCopyImage(path, absolute(CACHE), start, extension(path), absolute(old), window()?.platform);
-        const result = await exec(program, args, {}).catch(() => null);
+        const result = await exec(program, args, { timeout: 10000 }).catch(() => null);
         this.markdownCopying.delete(path);
+        this.markdownLocalPending.delete(path);
         if (result?.code === BUSY) return;
         const copy = result?.code === 0 ? `${CACHE}/${result.stdout.trim()}` : null;
-        if (copy && this.closed) return this.dropCopies([copy]);
+        if (copy && this.closed) {
+          if (!(await this.dropCopies([copy]))) this.queueCleanup([copy]);
+          return;
+        }
         if (copy) this.markdownCopies.set(path, copy);
         if (this.markdownShown.get(path) !== Boolean(copy) || copy !== old) {
           this.markdownShown.set(path, Boolean(copy));
@@ -861,8 +922,17 @@ export const viewerMethods = {
     const t = theme();
     const SYNTAX = syntaxColors(t);
     const light = isLight(t.background);
-    block.runs ??= codeLike(fenceLanguage(block.lang)) ? rainbowRuns(codeRuns(block), block.text.split("\n"), this.rainbowOn) : codeRuns(block);
-    const widest = block.text.split("\n").reduce((n, line) => Math.max(n, line.length), 0);
+    const lines = block.text.split("\n");
+    if (!block.runs && !block.queued) {
+      block.queued = true;
+      if (lines.length <= WHOLE_FILE_LINES)
+        this.colorLater(lines, fenceLanguage(block.lang), {
+          live: () => this.blocks?.includes(block),
+          done: (runs) => (block.runs = codeLike(fenceLanguage(block.lang)) ? rainbowRuns(runs, lines, this.rainbowOn) : runs),
+        });
+    }
+    const blockRuns = block.runs ?? lines.map((line) => [{ text: line, kind: null }]);
+    const widest = lines.reduce((n, line) => Math.max(n, line.length), 0);
     const copied = this.copiedCode === i;
     return v_flex()
       .id(`viewer-code-${i}`)
@@ -913,7 +983,7 @@ export const viewerMethods = {
               .font_family(codeFont())
               .text_size(codeSize())
               .children(
-                block.runs.map((lineRuns, l) => {
+                blockRuns.map((lineRuns, l) => {
                   const runs = markRuns(lineRuns, this.findHits(`b${i}l${l}`), (h) => this.findColor(h));
                   return h_flex()
                     .h(rowHeight())
@@ -955,17 +1025,33 @@ export const viewerMethods = {
       .py(16)
       .gap(12)
       .children(
-        this.previewBlocks().map((block, i) =>
-          block.type === "image"
-            ? this.previewImage(block, `viewer-image-${i}`)
-            : block.type === "images"
-              ? this.previewImages(block, i)
-              : block.type === "code"
-                ? this.previewCode(block, i)
-                : block.type === "tasks"
-                  ? this.previewTasks(block, i)
-                : this.findMarked(Markdown(`viewer-md-${this.viewerId}-${i}`, block.text), `b${i}`).on_link_click((url, cx) => this.followLink(url, cx)),
-        ),
+        this.previewBlocks().map((block, i) => {
+          if (block.type === "image") return this.previewImage(block, `viewer-image-${i}`);
+          if (block.type === "images") return this.previewImages(block, i);
+          if (block.type === "code") return this.previewCode(block, i);
+          if (block.type === "tasks") return this.previewTasks(block, i);
+
+          const id = `viewer-md-${this.viewerId}-${i}`;
+          const markdown = (key, text) => Markdown(key, text).on_link_click((url, cx) => this.followLink(url, cx));
+          // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
+          // A block with find matches stays one view: the marks are offsets into its whole text.
+          if (this.findHits(`b${i}`)?.length) return this.findMarked(markdown(id, block.text), `b${i}`);
+          const heading = /^( {0,3}(#{1,6})(?:[ \t]+[^\n]*|(?=\n|$)))(?:\n|$)/.exec(block.text);
+          const section = i > 0 && Boolean(heading);
+          if (!heading || heading[2].length > 2) return markdown(id, block.text).when(section, (el) => el.mt(12));
+
+          const body = block.text.slice(heading[0].length);
+          const lines = body.split("\n").filter((line) => line.trim());
+          const references = lines.filter((line) => REFERENCE.test(line));
+          return v_flex()
+            .when(section, (el) => el.mt(12))
+            .gap(10)
+            .child(
+              div().border_b_1().border_color(theme().border).pb(5)
+                .child(markdown(id, [heading[1], "", ...references].join("\n"))),
+            )
+            .when(lines.length > references.length, (el) => el.child(markdown(`${id}-body`, body)));
+        }),
       );
   },
 

@@ -7,7 +7,7 @@
 //   files/file-icons.js   Better Icons' pictures, when it's installed
 //   files/filter.js       what the filter matches, from a list of every file
 //   actions/open.js       opening tabs, and handing a file to Better Changes
-//   actions/outside.js    code editors, Finder
+//   actions/outside.js    code editors, Finder/Explorer/the file manager
 //   actions/agents.js     sending a file to an agent
 //   actions/menus.js      popup menus
 //   views/tree.js, filter.js, tools.js, viewer.js, context-menu.js   the drawing
@@ -16,10 +16,11 @@
 // colours: syntax.js colours the file view's code, and Better Changes has the same file.
 import { View, div } from "gpui-kit";
 import { InputState, ScrollHandle, TextareaState, VirtualListScrollHandle } from "gpui-base";
-import { nextCommand, props, setShared, shared, spaces, terminals } from "herdr";
+import { appHome, checking, exec, nextCommand, props, setShared, shared, spaces, terminals, window } from "herdr";
 import { loadSettings, duration } from "./settings.js";
 import { followFileIcons } from "./files/file-icons.js";
 import { readMethods } from "./files/reads.js";
+import { pickCleanupListing } from "./files/shell.js";
 import { liveViewerIds, openMethods } from "./actions/open.js";
 import { outsideMethods } from "./actions/outside.js";
 import { agentMethods } from "./actions/agents.js";
@@ -32,8 +33,19 @@ import { viewerMethods } from "./views/viewer.js";
 import { contextMenuMethods } from "./views/context-menu.js";
 import { findMethods } from "./views/find.js";
 
-const DEFAULT_SETTINGS = { refresh: { tree: "10s", file: "2s" }, editors: [], gutter: true, markdown: "preview", open: "split", rainbow: { brackets: true, indent: true, indentOpacity: 22 } };
+const DEFAULT_SETTINGS = { refresh: { tree: "10s", file: "2s" }, editors: [], fileManager: { name: "", command: [] }, gutter: true, markdown: "preview", open: "split", rainbow: { brackets: true, indent: true, indentOpacity: 22 } };
 const SYNC_MS = 300;
+const CLEANUP_KEY = "better-files.cleanup";
+const CLEANUP_OVERFLOW = "better-files.cleanupOverflow";
+const CLEANUP_GENERATION = "better-files.cleanupGeneration";
+const CLEANUP_LIMIT = 256;
+const CLEANUP_DELAY_MS = 10000;
+const CLEANUP_BATCH = 32;
+const CACHE_COPY = /^mods\/better-files\/\.cache\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/;
+const SWEEP_COPY = /^v[a-z0-9]+(?:-m\d+)?-(?:\d+|[0-9a-f]{16})-\d+\.(?:png|jpe?g|gif|webp|bmp|svg)(?:\.part)?$/i;
+let cleanupWorker = null;
+const cacheOwners = new Set();
+const cleanupProtectedOwners = new Set();
 
 class BetterFiles extends View {
   init(given, cx) {
@@ -42,6 +54,10 @@ class BetterFiles extends View {
     if (this.mode === "menu") {
       this.menuTarget = p.target;
       this.menuSpace = spaces().find((s) => s.active)?.id;
+      return;
+    }
+    if (checking()) {
+      if (this.mode === "sidebar") this.initSidebar(cx, true);
       return;
     }
     if (this.mode === "opener") return this.initOpener(cx);
@@ -59,6 +75,7 @@ class BetterFiles extends View {
   initViewer(p, cx) {
     this.viewerId = p.viewer;
     liveViewerIds.add(this.viewerId);
+    if (this.viewerId) cacheOwners.add(this.viewerId);
     this.viewerSpace = p.space;
     this.viewerFile = p.file;
     this.gutterOn = true;
@@ -97,7 +114,7 @@ class BetterFiles extends View {
     });
   }
 
-  initSidebar(cx) {
+  initSidebar(cx, checkingOnly = false) {
     this.startedAt = Date.now();
     this.saved = new Map();
     this.entries = new Map();
@@ -124,6 +141,7 @@ class BetterFiles extends View {
     this.treeScroll = ScrollHandle.new();
     this.treeFocus = cx.focus_handle();
     this.dotfiles = savedDotfiles();
+    if (checkingOnly) return;
     this.refresh(cx);
     this.findBetterChanges(cx);
     this.findNewAgents(this.on, cx);
@@ -134,6 +152,7 @@ class BetterFiles extends View {
       for (const problem of problems) console.warn(`better-files mod.json settings: ${problem}`);
       this.openSplit = settings.open !== "tab";
       this.findEditors(cx, Array.isArray(settings.editors) ? settings.editors : []);
+      this.shareFileManager(settings.fileManager);
       cx.timer.every(Math.max(1000, duration(settings.refresh.tree, 10000)), (cx) => this.refresh(cx));
     });
     cx.spawn(async (cx) => {
@@ -179,13 +198,145 @@ class BetterFiles extends View {
     // An edit still waiting to be saved is saved now, unless the file changed under it.
     if (this.edit && !this.conflict && this.edit.value() !== this.base)
       await this.saveText(this.file, this.edit.value(), this.base).catch(() => {});
-    await this.dropCopies(
-      [this.imageCopy, ...(this.markdownCopies?.values() ?? [])].filter((c) => c && !c.startsWith("mods/better-files/.cache/web-")),
-    );
+    if (cleanupWorker?.owner === this) cleanupWorker = null;
+    this.watchRequest?.cancel?.();
+    this.watchRequest = null;
+    if (this.imageReading || this.markdownLocalPending?.size) this.markCleanupPending(true);
+    cacheOwners.delete(this.viewerId);
+    if (cleanupProtectedOwners.delete(this.viewerId)) this.markCleanupPending(false);
+    const copies = [...new Set([this.imageCopy, ...(this.imageCopies ?? []), ...(this.markdownCopies?.values() ?? [])])].filter((c) => c && !c.startsWith("mods/better-files/.cache/web-"));
+    this.queueCleanup(copies);
+    if (await this.dropCopies(copies)) {
+      this.imageCopies?.clear();
+      this.imageCopy = null;
+      const queue = shared(CLEANUP_KEY);
+      if (Array.isArray(queue)) setShared(CLEANUP_KEY, queue.filter(path => !copies.includes(path)));
+    }
+  }
+
+  queueCleanup(copies) {
+    const queue = shared(CLEANUP_KEY);
+    const previous = Array.isArray(queue) ? queue.filter(path => typeof path === "string" && CACHE_COPY.test(path)) : [];
+    const all = [...new Set([...previous, ...copies.filter(path => CACHE_COPY.test(path))])];
+    if (all.length > CLEANUP_LIMIT) this.markCleanupPending(false);
+    setShared(CLEANUP_KEY, all.slice(0, CLEANUP_LIMIT));
+  }
+
+  markCleanupPending(wait) {
+    setShared(CLEANUP_GENERATION, (Number(shared(CLEANUP_GENERATION)) || 0) + 1);
+    setShared(CLEANUP_OVERFLOW, true);
+    if (wait) setShared("better-files.cleanupNotBefore", Math.max(Number(shared("better-files.cleanupNotBefore")) || 0, Date.now() + 15000));
+  }
+
+  releaseCacheOwner() {
+    cacheOwners.delete(this.viewerId);
+  }
+
+  retryCleanup(cx) {
+    if (this.closed) return;
+    let queue = shared(CLEANUP_KEY);
+    if (Array.isArray(queue) && queue.length > CLEANUP_LIMIT) {
+      this.queueCleanup([]);
+      queue = shared(CLEANUP_KEY);
+    }
+    const overflow = shared(CLEANUP_OVERFLOW) === true;
+    if (cleanupWorker || Date.now() < (this.cleanupNext ?? 0) || (!Array.isArray(queue) && !overflow)) return;
+    if (Date.now() < (Number(shared("better-files.cleanupNotBefore")) || 0)) return;
+    const viewers = shared("better-files.viewers") ?? {};
+    const active = [...Object.keys(viewers), ...cacheOwners];
+    if (this.mode === "viewer" && this.viewerId) active.push(this.viewerId);
+    const batch = (Array.isArray(queue) ? queue : []).filter(path => typeof path === "string" && CACHE_COPY.test(path) &&
+      !active.some(id => path.startsWith(`mods/better-files/.cache/${id}-`))).slice(0, CLEANUP_BATCH);
+    if (!batch.length && !overflow) return;
+    this.cleanupNext = Date.now() + CLEANUP_DELAY_MS;
+    const worker = { owner: this };
+    cleanupWorker = worker;
+    cx.spawn(async () => {
+      try {
+        if (batch.length) {
+          const failed = [];
+          for (const path of batch) {
+            const owners = [...cacheOwners, ...Object.keys(shared("better-files.viewers") ?? {})];
+            if (cleanupWorker !== worker) return;
+            if (owners.some(id => path.startsWith(`mods/better-files/.cache/${id}-`)) || !(await this.dropCopies([path]))) failed.push(path);
+            if (cleanupWorker !== worker) return;
+          }
+          const latest = shared(CLEANUP_KEY);
+          if (Array.isArray(latest)) {
+            setShared(CLEANUP_KEY, latest.filter(path => !batch.includes(path)));
+            this.queueCleanup(failed);
+          }
+        }
+        if (overflow && Date.now() >= (Number(shared("better-files.cleanupNotBefore")) || 0)) await this.sweepCleanup(active, worker);
+      } finally {
+        if (cleanupWorker === worker) cleanupWorker = null;
+      }
+    });
+  }
+
+  async sweepCleanup(active, worker) {
+    const generation = Number(shared(CLEANUP_GENERATION)) || 0;
+    if (this.cleanupGeneration !== generation) {
+      this.cleanupGeneration = generation;
+      this.cleanupOffset = 0;
+      this.cleanupSawCopies = false;
+      this.cleanupSawProtected = false;
+      this.cleanupConfirmEmpty = false;
+    }
+    const offset = this.cleanupOffset ?? 0;
+    const { program, args } = pickCleanupListing(`${appHome()}/mods/better-files/.cache`, offset, window()?.platform);
+    const result = await exec(program, args, {}).catch(() => null);
+    if (cleanupWorker !== worker || result?.code !== 0 || generation !== (Number(shared(CLEANUP_GENERATION)) || 0) ||
+      Date.now() < (Number(shared("better-files.cleanupNotBefore")) || 0)) return;
+    const viewers = shared("better-files.viewers") ?? {};
+    active = [...new Set([...active, ...Object.keys(viewers), ...cacheOwners])];
+    for (const id of cleanupProtectedOwners) if (!active.includes(id)) cleanupProtectedOwners.delete(id);
+    const fields = result.stdout.split("\0");
+    const count = (fields.length - 1) / 2;
+    const consumed = Math.min(count, CLEANUP_BATCH);
+    const names = [];
+    for (let i = 0; i < consumed * 2; i += 2) {
+      const name = fields[i + 1];
+      if (fields[i] !== "f" || !SWEEP_COPY.test(name)) continue;
+      const owners = active.filter(id => name.startsWith(`${id}-`));
+      if (owners.length) {
+        this.cleanupSawProtected = true;
+        for (const id of owners) cleanupProtectedOwners.add(id);
+      } else names.push(`mods/better-files/.cache/${name}`);
+    }
+    let removed = 0;
+    if (names.length) {
+      this.cleanupSawCopies = true;
+      this.cleanupConfirmEmpty = false;
+      for (const path of names) {
+        if (cleanupWorker !== worker || generation !== (Number(shared(CLEANUP_GENERATION)) || 0)) return;
+        const owners = [...cacheOwners, ...Object.keys(shared("better-files.viewers") ?? {})];
+        const protectedBy = owners.filter(id => path.startsWith(`mods/better-files/.cache/${id}-`));
+        if (protectedBy.length) {
+          this.cleanupSawProtected = true;
+          for (const id of protectedBy) cleanupProtectedOwners.add(id);
+        } else {
+          if (await this.dropCopies([path])) removed++;
+          if (cleanupWorker !== worker || generation !== (Number(shared(CLEANUP_GENERATION)) || 0)) return;
+        }
+      }
+    }
+    if (count > consumed) this.cleanupOffset = offset + consumed - removed;
+    else {
+      this.cleanupOffset = 0;
+      if (!this.cleanupSawCopies && !this.cleanupSawProtected && !(shared(CLEANUP_KEY)?.length)) {
+        if (this.cleanupConfirmEmpty && generation === (Number(shared(CLEANUP_GENERATION)) || 0) &&
+          Date.now() >= (Number(shared("better-files.cleanupNotBefore")) || 0)) setShared(CLEANUP_OVERFLOW, false);
+        else this.cleanupConfirmEmpty = true;
+      } else this.cleanupConfirmEmpty = false;
+      this.cleanupSawCopies = false;
+      this.cleanupSawProtected = false;
+    }
   }
 
   // Keeps up with the focused pane, tabs closing, and questions left by the menu.
   follow(cx) {
+    this.retryCleanup(cx);
     if (this.placeKey() !== this.key) {
       this.refresh(cx);
       if ((this.on ?? null) !== this.agentsOn) {
