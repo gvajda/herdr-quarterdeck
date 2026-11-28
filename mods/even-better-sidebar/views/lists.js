@@ -69,14 +69,17 @@ export class Lists {
 
     // Spaces, each with its agents beneath grouped by tab: pinned tabs first, then in tab
     // order, so rows don't move as their state changes; next-agent keys follow that order.
-    const all = allAgents();
-    const pins = this.agents.pins;
+    // As the agents list has them: a kept sub-agent shows under its parent, not again on its own.
+    const listedNow = new Set(view.model.map((a) => a.address));
+    const all = allAgents().filter((a) => listedNow.has(a.address) || !this.agents.listed?.has(a.address));
+    const pins = all.filter((a) => a.pinned).map((a) => a.address);
     // What the focused pane lights: its agent, its tab's lone agent, or its tab's band.
     const f = focused();
     const shownSpace = spaces().find((s) => s.active);
     const lit = shownSpace && f ? litFor({ tab: f.tab, pane: f.pane }, groupTabs(shownSpace.tabs, all, pins)) : null;
     const nested = { ...view, sort: { id: "grouped" }, byPriority: false, nested: true, lit };
     const order = [];
+
     const nest = (lines, row) => h_flex().children(lines.map((l) => Rail(l))).child(row.flex_1().min_w(0));
     // A space's agents hang from its line; a main space's worktrees come after them,
     // so its line carries on, and a worktree's own agents sit one step further in.
@@ -108,7 +111,7 @@ export class Lists {
     };
     // One row lit: a space whose focused tab shows beneath it leaves it to that row or band.
     this.spaces.quiet = (w) => lit !== null && w.tabs.some((tab) => tab.id === lit.tab);
-    const body = this.spaces.body(t, false);
+    const body = this.spaces.body(t, false, this.spaces.createFrame({ sp: view.sp, ps: view.allPanes }));
     setAgentOrder(order);
     return root.child(body);
   }

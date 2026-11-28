@@ -1,6 +1,5 @@
 // Adapted from Herdr's shipped agents mod, with grouping by main space and by
 // name prefix. Agents in grouped or priority views; parents take their most urgent sub-agent's place.
-// A viewed done agent stays in Done until left.
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -40,9 +39,17 @@ function toggleSidebar() {
   });
 }
 
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+// Drops what an agent puts before its title: a status glyph or spinner and the
+// separator after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking
+// "[ ! ] " / "[ . ] " mark. Stops at an opening bracket or quote, so a title
+// that starts with one ("[web] login") keeps it.
+const clean = (s) =>
+  (s ?? "")
+    .replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "")
+    .replace(/^\[ [!.] \] /, "")
+    .trim();
 
-function lead(tab, all = panes()) {
+function lead(tab, all) {
   const mine = all.filter((p) => p.tab === tab.id && p.terminal);
   return mine.find((p) => p.program?.agent) ?? mine.find((p) => p.focused) ?? mine[0];
 }
@@ -50,13 +57,17 @@ function lead(tab, all = panes()) {
 function title(tab, l) {
   const prog = l?.program?.name;
   const live = clean(l?.title);
+  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+  const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling =
     live &&
+    live !== (l?.terminal ?? l?.address) &&
     live !== prog &&
-    !/^[~/]|^[A-Za-z]:\\/.test(live) &&
+    !path &&
     !live.includes("@") &&
     live.toLowerCase() !== l?.program?.key;
-  return tab.name === prog && telling ? live : tab.name;
+  // A tab nobody named takes the agent's own title, as Herdr's tab bar does.
+  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
@@ -71,7 +82,10 @@ const SORTS = [
   { id: "parent", label: "Grouped by main space", icon: "git-branch" },
   { id: "prefix", label: "Grouped by prefix", icon: "tag" },
 ];
-const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
+const sortOf = () => {
+  const id = shared("agents.sort");
+  return SORTS.find((s) => s.id === id) ?? SORTS[0];
+};
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -125,11 +139,14 @@ function icon(p, size, color) {
 }
 
 // What a row calls an agent: its tab's title, or failing that its own.
-function agentLabel() {
-  const tabs = spaces().flatMap((s) => s.tabs);
+function agentLabel(paneByTab = new Map(), tabCounts = new Map(), tabById = null) {
+  const map = tabById ?? new Map(spaces().flatMap((s) => s.tabs).map((tab) => [tab.id, tab]));
   return (a) => {
-    const tab = tabs.find((candidate) => candidate.id === a.tab);
-    return tab ? title(tab, lead(tab)) : a.title || a.program?.name || "";
+    const tab = map.get(a.tab);
+    if (!tab) return a.title || a.program?.name || "";
+    const pane = paneByTab.get(tab.id);
+    const many = tabCounts.get(tab.id) > 1;
+    return title(many ? { ...tab, named: false } : tab, many ? a : pane);
   };
 }
 
@@ -152,8 +169,21 @@ export class Agents {
     this.sortFocus = cx.focus_handle();
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
-    this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
-    this.pins = JSON.parse(localStorage.getItem("pins") ?? "[]");
+    try {
+      this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
+    } catch {
+      this.changed = {};
+    }
+    if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    // Pins kept by this mod before Herdr kept them with the terminal: they are
+    // handed over once, then the core holds them.
+    try {
+      this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
+    } catch {
+      this.pendingPins = [];
+    }
+    if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
+    this.migratingPins = new Set();
     this.nameBy = DEFAULT_SETTINGS.agent_name;
     cx.timer.every(30000, (cx) => cx.notify());
     // Claude's subagents: finished ones fold per parent; subAll folds them all.
@@ -190,39 +220,32 @@ export class Agents {
     localStorage.setItem("changed", JSON.stringify(this.changed));
   }
 
-  setPins(pins) {
-    this.pins = pins;
-    localStorage.setItem("pins", JSON.stringify(pins));
-  }
-
-  // Drops pins of agents that ended. Only for machines the list has heard from:
-  // right after a start, or while a machine connects, its agents aren't listed yet.
-  prunePins(all) {
-    const machine = (addr) => (addr.includes("/") ? addr.split("/")[0] : "");
-    const heard = new Set(all.map((k) => machine(k.address)));
-    const live = new Set(all.filter((k) => k.state === "live").map((k) => k.address));
-    const kept = this.pins.filter((p) => !heard.has(machine(p)) || live.has(p));
-    if (kept.length !== this.pins.length) this.setPins(kept);
+  // Hands the pins this mod kept over to the core, which keeps them with the
+  // terminal: every Herdr client shows them, and they end with the agent.
+  migratePins(all) {
+    const listed = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
+    const pending = this.pendingPins.filter((address) => {
+      const terminal = listed.get(address);
+      if (!terminal) return true;
+      if (terminal.labels?.["herdr.pinned"]) return false;
+      if (!this.migratingPins.has(address)) {
+        this.migratingPins.add(address);
+        run("terminal.pin", { terminal: address, pinned: true });
+      }
+      return true;
+    });
+    if (pending.length === this.pendingPins.length) return;
+    this.pendingPins = pending;
+    if (pending.length) localStorage.setItem("pins", JSON.stringify(pending));
+    else localStorage.removeItem("pins");
   }
 
   since(a) {
     return this.changed[a.address]?.at ?? 0;
   }
 
-  // Looking at a done agent makes it idle; it stays with Done until you leave
-  // it rather than drop away under you. Any other change moves it at once.
-  hold(list) {
-    const cur = list.find((a) => a.focused);
-    const same = cur && cur.address === this.held?.address;
-    // Arriving, or any change but done turning idle, sets what it was.
-    if (!same || cur.status !== "idle")
-      this.held = cur ? { address: cur.address, rank: RANK[cur.status] ?? 0 } : null;
-  }
-
   rank(a) {
-    const sawDone =
-      a.address === this.held?.address && this.held.rank === RANK.done && a.status === "idle";
-    return sawDone ? RANK.done : (RANK[a.status] ?? 0);
+    return RANK[a.status] ?? 0;
   }
 
   // Sort menu for the lists view's tab bar.
@@ -230,8 +253,7 @@ export class Agents {
     return this.renderSortMenu(sortOf());
   }
 
-  sortOptions() {
-    const on = sortOf().id;
+  sortOptions(on = sortOf().id) {
     return SORTS.map((s) =>
       MenuOption({
         id: `sort-${s.id}`,
@@ -263,7 +285,7 @@ export class Agents {
         iconSize: 14,
         muted: true,
       }),
-      children: [MenuLabel("Sort agents"), ...this.sortOptions()],
+      children: [MenuLabel("Sort agents"), ...this.sortOptions(sort.id)],
     });
   }
 
@@ -271,14 +293,28 @@ export class Agents {
     run("terminal.peek", { terminal: addr });
   }
 
+  // Live sub-agents grouped by parent address so tree() builds in one pass.
+  liveChildrenMap(all) {
+    const map = new Map();
+    for (const k of all) {
+      if (k.state !== "live" || !k.parent) continue;
+      let list = map.get(k.parent);
+      if (!list) map.set(k.parent, (list = []));
+      list.push(k);
+    }
+    return map;
+  }
+
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+  tree(all, addr, lead = [], childrenByParent = null) {
+    const kids = childrenByParent
+      ? (childrenByParent.get(addr) ?? [])
+      : all.filter((k) => k.parent === addr && k.state === "live");
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...this.tree(all, k.address, [...lead, last ? "" : "│"], childrenByParent),
       ];
     });
   }
@@ -300,7 +336,11 @@ export class Agents {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => this.peek(k.address))
+      .on_click(() =>
+        this.listed.has(k.address)
+          ? run("pane.focus", { terminal: k.address })
+          : this.peek(k.address),
+      )
       .children(
         s.lines.map((l) =>
           div()
@@ -419,27 +459,59 @@ export class Agents {
     }
     this.listed = new Map(unordered.map((a) => [a.address, a.status]));
     this.track(unordered, now);
-    this.hold(unordered);
-    this.prunePins(all);
+    this.migratePins(all);
+    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
+    // it, it gets no row of its own, unless it's pinned.
+    const childrenByParent = this.liveChildrenMap(all);
+    const nested = new Set(
+      unordered.flatMap((a) => this.tree(all, a.address, [], childrenByParent).map((s) => s.t.address)),
+    );
+    const shown = unordered.filter((a) => a.pinned || !nested.has(a.address));
 
     const byPriority = sort.id === "priority";
-    const urgency = this.urgencies(unordered, all);
-    const ordered = byPriority ? this.byUrgency(unordered, urgency) : unordered;
-    const pinned = this.pins.map((p) => ordered.find((a) => a.address === p)).filter(Boolean);
-    const unpinned = ordered.filter((a) => !this.pins.includes(a.address));
+    const urgency = this.urgencies(shown, all, childrenByParent);
+    const ordered = byPriority ? this.byUrgency(shown, urgency) : shown;
+    const pinned = ordered.filter((a) => a.pinned);
+    const unpinned = ordered.filter((a) => !a.pinned);
 
-    const label = agentLabel();
+    const sp = spaces();
+    const tabById = new Map();
+    for (const s of sp) {
+      for (const tab of s.tabs ?? []) tabById.set(tab.id, tab);
+    }
+    const allPanes = panes();
+    const panesByTab = new Map();
+    for (const p of allPanes) {
+      let list = panesByTab.get(p.tab);
+      if (!list) panesByTab.set(p.tab, (list = []));
+      list.push(p);
+    }
+    const paneByTab = new Map();
+    for (const [id, tab] of tabById) {
+      const p = lead(tab, panesByTab.get(id) ?? []);
+      if (p) paneByTab.set(id, p);
+    }
+    const tabCounts = new Map();
+    for (const a of shown) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
+    const label = agentLabel(paneByTab, tabCounts, tabById);
     const groupOf = grouping(sort.id, label);
     const rest = groupOf ? gatherGroups(unpinned, groupOf, sort.id) : unpinned;
     const list = [...pinned, ...rest];
+    const focus = focused();
     return {
       sort,
-      count: unordered.length,
+      count: shown.length,
       all,
+      sp,
+      allPanes,
+      panesByTab,
+      childrenByParent,
+      model: shown,
       now,
       byPriority,
       collapsed: narrow(),
-      shown: focused()?.agent,
+      shown: focus?.agent,
+      shownTab: focus?.tab,
       list,
       label,
       groups: this.makeGroups(pinned, rest, groupOf, byPriority, urgency),
@@ -447,9 +519,9 @@ export class Agents {
   }
 
   // An agent's urgency is its own or its most urgent sub-agent's.
-  urgencies(list, all) {
+  urgencies(list, all, childrenByParent = null) {
     const kids = (a) =>
-      this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0);
+      this.tree(all, a.address, [], childrenByParent).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0);
     return new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...kids(a))]));
   }
 
@@ -552,7 +624,7 @@ export class Agents {
 
   agentWithSubs(a, i, view, t) {
     if (view.collapsed) return [this.railRow(a, i, t)];
-    const subs = this.tree(view.all, a.address);
+    const subs = this.tree(view.all, a.address, [], view.childrenByParent);
     const cs = sessionFor(a.address);
     const roots = cs ? build(cs.s.agents, cs.now) : [];
     const row = this.agentRow(a, subs, view, t, cs, roots);
@@ -633,7 +705,7 @@ export class Agents {
             .child(duration(view.now - when)),
         ),
       )
-      .child(this.statusToggle(a, shownStatus, t, view.byPriority && !this.pins.includes(a.address)));
+      .child(this.statusToggle(a, shownStatus, t, view.byPriority && !a.pinned));
     return v_flex()
       .id(`ag-${a.address}`)
       .px(8)
@@ -838,20 +910,23 @@ export class Agents {
   }
 
   // A tab with no agent, under its space in the lists view: its program and its name.
-  tabRow(w, tab, lit, t) {
-    const all = panes();
-    const l = lead(tab, all);
+  tabRow(w, tab, lit, t, view = null) {
+    const tabPanes = view?.panesByTab
+      ? (view.panesByTab.get(tab.id) ?? [])
+      : panes().filter((p) => p.tab === tab.id);
+    const l = lead(tab, tabPanes);
     // The tab's title, as Herdr's tab bar shows it.
     const name = tab.name;
     const prog = l?.program?.name;
     // A mod's pane runs no program, but any of them may publish its own icon in
     // shared("pane-heads"), as a file tab does, else the mod may publish one, as Better Tabs reads them.
-    const mods = all.filter((p) => p.tab === tab.id && p.mod);
-    const heads = shared("pane-heads") ?? {};
+    const mods = tabPanes.filter((p) => p.mod);
+    const heads = view ? (view.paneHeads ??= shared("pane-heads") ?? {}) : (shared("pane-heads") ?? {});
     const head = heads[mods.find((p) => heads[p.pane]?.icon)?.pane];
+    const icons = view ? (view.modIcons ??= shared("mod-icons") ?? {}) : (shared("mod-icons") ?? {});
     const pub = head
       ? { icon: head.icon, tint: !head.color }
-      : { icon: shared("mod-icons")?.[mods[0]?.mod], tint: true };
+      : { icon: icons[mods[0]?.mod], tint: true };
     const pic = icon(l?.program, 16, t.dim) ?? icon(pub, 16, t.dim);
     return h_flex()
       .id(`tab-${tab.id}`)
@@ -964,7 +1039,7 @@ export class Agents {
   }
 
   pinButton(a, t) {
-    const pinned = this.pins.includes(a.address);
+    const pinned = a.pinned;
     return div()
       .id(`pin-${a.address}`)
       .flex_none()
@@ -976,7 +1051,7 @@ export class Agents {
       .tooltip(pinned ? "Unpin" : "Pin to the top of its space")
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.setPins(pinned ? this.pins.filter((p) => p !== a.address) : [...this.pins, a.address]);
+        run("terminal.pin", { terminal: a.address, pinned: !pinned });
         // The row moves away from under the pointer, and no hover-out comes.
         this.hovered = null;
         cx.notify();

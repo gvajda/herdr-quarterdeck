@@ -1,4 +1,4 @@
-Even Better Sidebar is a modified copy of Better Sidebar 3.7.0 from
+Even Better Sidebar is a modified copy of Better Sidebar 3.10.0 (35425e6; first built on 3.7.0) from
 https://github.com/munza/herdr-mods (Apache License 2.0, see LICENSE).
 
 Changes (2026-11-23): renamed; Claude Code sessions read from their transcripts on
@@ -16,6 +16,10 @@ The hourglass icons (icons/hourglass-*.svg) draw sand into the outline of Tabler
 Icons' hourglass (https://github.com/tabler/tabler-icons, MIT License,
 Copyright (c) 2020-2024 Paweł Kuna). The other added icons are from Lucide
 (https://lucide.dev, ISC License).
+
+Kept from 3.7.0 over 3.10.0: this mod's own space order (order.js) instead of upstream's nest(), which
+moves worktree spaces in Herdr's order; closed pins always listed (ordered() keeps `ghost` rows).
+Pins of agents are the core's (terminal.pin, `a.pinned`), as upstream.
 
 Upstream NOTICE follows.
 

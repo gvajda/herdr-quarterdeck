@@ -12,7 +12,10 @@ const SCAN_MS = 3000;
 // would otherwise move the seconds. They still show seconds, just a fresh value every 10 s.
 const STEP_MS = 10000;
 const data = new Map(); // machine ("" here) -> { now, sessions, fetched, error }
-const busyOn = new Set();
+// machine -> when its scan started. A scan cut off by a reload never finishes; after BUSY_MS
+// it no longer counts as running, so the next tick scans again (it stuck for good before).
+const busyOn = new Map();
+const BUSY_MS = 20000;
 const lastOn = new Map();
 let script = null;
 
@@ -36,8 +39,8 @@ export function watchClaude(cx) {
   const tick = (cx) => {
     const down = new Set(machines().filter((m) => m.name && m.layout === "unavailable").map((m) => m.name));
     for (const m of new Set(spaces().map((s) => s.machine ?? ""))) {
-      if (down.has(m) || busyOn.has(m) || Date.now() - (lastOn.get(m) ?? 0) < SCAN_MS - 500) continue;
-      busyOn.add(m);
+      if (down.has(m) || Date.now() - (busyOn.get(m) ?? 0) < BUSY_MS || Date.now() - (lastOn.get(m) ?? 0) < SCAN_MS - 500) continue;
+      busyOn.set(m, Date.now());
       cx.spawn(async (cx) => {
         await scanOn(m);
         busyOn.delete(m);
