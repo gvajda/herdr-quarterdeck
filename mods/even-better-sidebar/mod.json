@@ -10,5 +10,12 @@
     "kind": "dialog",
     "width": 460,
     "height": 620
-  }
+  },
+  "palette": [
+    {
+      "title": "Mark agent as unread (or read)",
+      "command": "even-better-sidebar.unread",
+      "words": "agent unread read toggle"
+    }
+  ]
 }

@@ -3,7 +3,7 @@
 // Herdr commands. Components return ordinary elements, so callers can chain.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Popover } from "gpui-base";
-import { theme, settings, fonts } from "herdr";
+import { theme, settings, fonts, keys, window } from "herdr";
 
 // Plain px: Herdr scales a mod's sizes by zoom itself.
 export const TEXT = {
@@ -183,4 +183,16 @@ export function MenuOption({ id, icon, label, selected, onClick }) {
     .child(Icon(icon, 14).text_color(t.muted))
     .child(div().flex_1().child(label))
     .when(selected, (el) => el.child(Icon("check", 14)));
+}
+
+// The key bound to an action in keys.json, written as the system writes keys (⇧⌘U on macOS,
+// Ctrl+Shift+U elsewhere), or null when nothing is bound.
+const MAC_MODS = { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘" };
+export function keyFor(action) {
+  const bound = keys().find((k) => k.action === action)?.keys;
+  if (!bound) return null;
+  const parts = bound.split(/-(?!$)/);
+  const key = parts.pop();
+  if (window()?.platform !== "macos") return [...parts.map((m) => m[0].toUpperCase() + m.slice(1)), key.toUpperCase()].join("+");
+  return Object.keys(MAC_MODS).filter((m) => parts.includes(m)).map((m) => MAC_MODS[m]).join("") + key.toUpperCase();
 }

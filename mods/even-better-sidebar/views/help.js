@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay } from "herdr";
-import { TEXT, Icon } from "./ui.js";
+import { TEXT, Icon, keyFor } from "./ui.js";
 import { stateCircle, percentChip, ORANGE } from "./claude.js";
 
 export class Help {
@@ -40,7 +40,8 @@ export class Help {
           row(stateCircle(t, "done"), "Done", "Finished while you weren't looking; turns idle once you look."),
           row(stateCircle(t, "idle"), "Idle", "Nothing running."),
           row(h_flex().gap(4).child(stateCircle(t, "idle")).child(text("⇄")).child(stateCircle(t, "done")), "Mark unread, or read",
-            "On the active agent, hover its circle to preview and click to flip. Opening it again reads it."),
+            "On the active agent, hover its circle to preview and click to flip" +
+              (keyFor("even-better-sidebar.unread") ? `, or press ${keyFor("even-better-sidebar.unread")}` : "") + ". Opening it again reads it."),
           row(stateCircle(t, "finished", 6), "Subagent finished", "Quiet, not news: its parent reports the result."),
           row(stateCircle(t, "quiet", 6), "Subagent quiet", "Not finished, but nothing written for 5 minutes (a long command, or it died)."),
         ]))

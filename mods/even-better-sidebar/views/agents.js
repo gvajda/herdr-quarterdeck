@@ -21,9 +21,11 @@ import {
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
-import { TEXT, mono, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { TEXT, mono, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, keyFor } from "./ui.js";
 import { watchClaude, sessionFor, allAgents, claudeStatus, contextPercent, modelName, ago, percentChip, replyAge, stateDot, stateCircle, guides } from "./claude.js";
 import { build, rows as subRows } from "../tree.js";
+
+const UNREAD_ACTION = "even-better-sidebar.unread";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
@@ -199,9 +201,10 @@ export class Agents {
     cx.spawn(async (cx) => {
       for (;;) {
         if ((await nextCommand()) !== "unread") continue;
-        const shown = allAgents().find((a) => a.focused)?.address;
+        const shown = allAgents().find((a) => a.focused);
         if (!shown) continue;
-        this.setUnread(shown, !this.unread.has(shown));
+        // As the circle's click: an agent showing done (marked, or Herdr's own) is read.
+        this.setUnread(shown.address, !(this.unread.has(shown.address) || shown.status === "done"));
         cx.notify();
       }
     });
@@ -875,7 +878,7 @@ export class Agents {
       .when(can, (el) =>
         el
           .cursor_pointer()
-          .tooltip(base === "done" ? "Mark as read" : "Mark as unread")
+          .tooltip((base === "done" ? "Mark as read" : "Mark as unread") + (keyFor(UNREAD_ACTION) ? `  ${keyFor(UNREAD_ACTION)}` : ""))
           .on_hover((on, cx) => {
             this.circleHover = on ? a.address : this.circleHover === a.address ? null : this.circleHover;
             cx.notify();
