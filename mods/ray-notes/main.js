@@ -5,7 +5,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, theme, settings, appHome, readTextFile, writeTextFile, props, closeOverlay } from "herdr";
+import { spaces, theme, settings, appHome, readTextFile, writeTextFile, props, closeOverlay, nextCommand, focused } from "herdr";
 import * as fs from "fs/promises";
 import { tr } from "./i18n/i18n.js";
 import { ringColor, ringOut, ringProbe } from "./focus-ring.js";
@@ -72,6 +72,19 @@ export default class Notes extends View {
       if (this.dirty) cx.spawn(async (cx) => { await this.save(); cx.notify(); });
       const stuck = this.dirtySince !== null && Date.now() - this.dirtySince >= UNSAVED_SHOW_MS;
       fadeDot(this, stuck ? DOT_UNSAVED : DOT_SAVED, cx);
+    });
+    // LOCAL EDIT (2026-11-28): "focusable" in mod.json lets pane.go (cmd-alt-arrows) stop here;
+    // the app then sends "focus" and the editor takes the keyboard. pane.go leaves again.
+    this.editor.on("blur", (_e, cx) => { if (this.ringOn) { this.ringOn = false; cx.notify(); } });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) !== "focus") continue;
+        this.editor.focus();
+        this.ringOn = true; // the accent border, as after a click (focus-ring.js)
+        const f = focused();
+        this.ringAt = `${f?.pane ?? ""}|${f?.terminal ?? ""}`;
+        cx.notify();
+      }
     });
     // The panel and the window can both be open on the same note: one that
     // isn't being typed in picks up what the other saved.
