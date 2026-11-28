@@ -28,6 +28,7 @@ import { editorId, foundEditors } from "../actions/outside.js";
 import { fileIcon, isLight } from "../files/file-icons.js";
 import { TEXT, FileIcon, IconButton, Markdown, Message, MenuButton, TextButton, codeFont, codeSize } from "./ui.js";
 import { codeLike, markRuns, rainbowRuns, runPaint } from "./rainbow.js";
+import * as fs from "fs/promises";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
 const LINE_COLUMNS = 6; // The number column and a margin, in the same units.
@@ -43,6 +44,7 @@ const CACHE = "mods/better-files/.cache";
 const extension = (path) => path.split(".").pop().toLowerCase();
 const absolute = (copy) => (copy ? `${appHome()}/${copy}` : "");
 const COPIED_MS = 1500;
+const REMOTE_IMAGE_BYTES = 20_000_000; // Larger pictures on another machine aren't brought over.
 const SAVE_MS = 600; // Quiet time after typing before an edit is saved.
 
 // A short, stable name for a web address, so the same badge is one file in the cache.
@@ -706,22 +708,32 @@ export const viewerMethods = {
   readImage(cx) {
     if (this.closed) return;
     const file = this.file;
-    if (file.on || this.imageReading) return;
+    if (this.imageReading) return;
     if (this.imageFor !== file.path) {
       this.imageFor = file.path;
       this.imageShown = null;
+      this.remoteSum = null;
     }
     this.imageReading = file;
     cx.spawn(async (cx) => {
-      const { program, args } = pickCopyImage(file.path, absolute(CACHE), this.viewerId, extension(file.path), absolute(this.imageCopy), window()?.platform, Boolean(this.imageCopy));
-      const result = await exec(program, args, { timeout: 10000 }).catch(() => null);
+      const remote = file.on ? await this.fetchRemoteImage(file) : null;
+      if (remote?.same) {
+        this.imageReading = null;
+        if (!this.closed && this.file !== file && this.file && isImage(this.file.path)) this.readImage(cx);
+        return;
+      }
+      const src = file.on ? remote?.src : file.path;
+      const { program, args } = pickCopyImage(src ?? "", absolute(CACHE), this.viewerId, extension(file.path), absolute(this.imageCopy), window()?.platform, Boolean(this.imageCopy));
+      const result = src ? await exec(program, args, { timeout: 10000 }).catch(() => null) : null;
+      if (remote?.src) await exec("rm", ["-f", "--", remote.src]).catch(() => null);
       const copy = result?.code === 0 ? `${CACHE}/${result.stdout.trim()}` : null;
+      if (copy && remote) this.remoteSum = remote.sum;
       if (copy) {
         this.imageCopies ??= new Set();
         this.imageCopies.add(copy);
       }
       if (!this.closed && this.file === file && result?.code !== BUSY) {
-        const problem = copy ? null : `This file is no longer available: ${file.path}`;
+        const problem = copy ? null : remote?.problem ?? `This file is no longer available: ${file.path}`;
         if (problem !== this.problem || copy !== this.imageShown) {
           this.problem = problem;
           this.imageShown = copy;
@@ -748,9 +760,7 @@ export const viewerMethods = {
     });
   },
 
-  // Another machine's file isn't on this one to load.
   imageView() {
-    if (this.file.on) return Message("Images on another machine can't be shown here.");
     if (this.problem) return Message(this.problem);
     if (!this.imageShown) return Message("Loading…");
     return h_flex()
@@ -760,6 +770,32 @@ export const viewerMethods = {
       .min_w(0)
       .p(16)
       .child(image(this.imageShown).flex_1().min_w(0).h_full());
+  },
+
+  // LOCAL EDIT (2026-11-28): Herdr loads images only from this computer, so a picture on another
+  // machine comes over first: as base64 text through Herdr's own exec there (the bytes stay whole),
+  // decoded into a hidden file in the cache, then copied like a local one. Its checksum there is
+  // asked first, so the refresh every couple of seconds doesn't bring an unchanged picture again.
+  // -> { same } | { src, sum } | { problem }
+  async fetchRemoteImage(file) {
+    const sum = await exec("cksum", ["--", file.path], { on: file.on, timeout: 10000 })
+      .then((r) => (r.code === 0 ? r.stdout.trim().split(/\s+/).slice(0, 2) : null))
+      .catch(() => null);
+    if (!sum) return { problem: `This file is no longer available: ${file.path}` };
+    if (Number(sum[1]) > REMOTE_IMAGE_BYTES) return { problem: "This picture is too large to bring over from the other machine." };
+    const key = sum.join(" ");
+    if (key === this.remoteSum && this.imageShown) return { same: true };
+    const got = await exec("base64", ["--", file.path], { on: file.on, timeout: 60000 }).catch(() => null);
+    if (got?.code !== 0) return { problem: `This file can't be read on ${file.on}: ${file.path}` };
+    const temp = `${absolute(CACHE)}/.remote-${this.viewerId}`;
+    try {
+      await fs.mkdir(absolute(CACHE), { recursive: true });
+      await fs.writeFile(`${temp}.b64`, got.stdout);
+    } catch {
+      return { problem: "The picture couldn't be saved on this computer to show it." };
+    }
+    const decoded = await exec("sh", ["-c", 'base64 -d < "$1.b64" > "$1"; r=$?; rm -f -- "$1.b64"; exit $r', "decode", temp], { timeout: 30000 }).catch(() => null);
+    return decoded?.code === 0 ? { src: temp, sum: key } : { problem: "The picture from the other machine couldn't be decoded." };
   },
 
   // Preview or Code, chosen per tab and kept in the registry, else the setting.
