@@ -32,13 +32,17 @@ that runs code or types into terminals, here or on another machine (`hc run`, `h
   want (`npm install -g quota-axi`, or `--prefix ~/.local` without root), signed in to Claude.
   On macOS run `quota-axi --allow-keychain-prompt` once and allow Keychain access.
 - [gitview](https://github.com/ChmaraX/herdr-gitview) in the Changes panel (stage, commit, diff
-  panes, review notes; macOS and Linux). Install it with its own installer while Quarterdeck is
+  panes, review notes; macOS and Linux). The Git panel opens a commit's files in the same diff
+  pane; without gitview it draws its own plain diff. Install it with its own installer while Quarterdeck is
   shown: `curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-gitview/main/install.sh | sh -s -- --app`.
   It downloads a prebuilt binary and points the layout's `changes` block at gitview (already so
-  in `layouts/quarterdeck.json`). Then apply `patches/gitview-tab-switch.patch` from
-  `~/.config/herdr-app` (`patch -p1 < patches/gitview-tab-switch.patch`), again after each gitview upgrade:
-  without it, switching tabs closes gitview's diff pane, because `tabs-graph` remembers the
-  panel per tab. Without gitview, set the `changes` block back to `{ "mod": "changes" }`.
+  in `layouts/quarterdeck.json`). Then apply the two patches from `~/.config/herdr-app`, again
+  after each gitview upgrade: `patch -p1 < patches/gitview-tab-switch.patch` (without it, switching
+  tabs closes gitview's diff pane, because `tabs-graph` remembers the panel per tab) and
+  `patch -p1 < patches/gitview-split-diff.patch` (Unified | Split in the diff pane's header, or `d`). Without gitview, set the `changes` block back to `{ "mod": "changes" }`.
+- [Better Search](https://github.com/munza/herdr-mods/tree/main/better-search) on `cmd-alt-p` (already in
+  `keys.json`): copy its `mods/better-search/` folder into `~/.config/herdr-app/mods/`, then
+  `patch -p1 < patches/better-search-tab-titles.patch` so unnamed tabs show their agent's title, as the tab bar does.
 - macOS notifications with Herdr's icon: `mods/better-alerts/helper/build.sh` (needs Xcode
   Command Line Tools). Linux uses `notify-send`.
 

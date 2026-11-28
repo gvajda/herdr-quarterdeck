@@ -1,0 +1,11 @@
+Git Graph is a modified copy of herdr-git-graph v0.3.3 (285dc20) by rabeeh-ta
+(https://github.com/rabeeh-ta/herdr-git-graph, MIT License, see LICENSE).
+
+Changed in this copy:
+- gitview.js (new), graph.js openDiff: a file of a commit's details (or of the uncommitted
+  changes) opens in gitview's diff pane (mods/gitview-diff) when gitview is installed, as the
+  Changes panel shows it; without gitview the panel draws its own diff as before.
+- git.js parseStatus: each change says whether it has unstaged edits (`unstaged`), so an
+  uncommitted file opens in gitview's staged or changes list.
+- graph.js: an untracked file's fallback diff is recognised by its status (it never was).
+- update.js: the update prompt asks for a merge that keeps these changes.
