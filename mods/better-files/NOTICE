@@ -20,3 +20,5 @@ Changed in this copy:
   dividers split it), so the marks land on the right text.
 - views/rainbow.js: rainbow brackets and rainbow indent in the line view and the preview's code
   blocks, each with a setting (settings.rainbow.brackets / .indent, on by default).
+- views/viewer.js: pictures zoom (pinch or Cmd/Ctrl-scroll, around the pointer, up to 16x fit) and pan
+  (scroll) inside their frame; a double-click or the corner's Fit label goes back to fit.

@@ -4,7 +4,7 @@
 // overwritten: a clash asks which version to keep.
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
-import { appHome, exec, focused, layout, panes, readTextFile, setShared, shared, theme, window, writeTextFile } from "herdr";
+import { appHome, exec, focused, layout, panes, readTextFile, setShared, settings, shared, theme, window, writeTextFile } from "herdr";
 import {
   baseName,
   buildRows,
@@ -36,6 +36,7 @@ const rowHeight = () => Math.round(codeSize() * 1.6);
 const REMOVED_ROW = 8;
 const COLOR_CHARS = 4000;
 const COLOR_TICK_MS = 16;
+const IMAGE_MAX_ZOOM = 16;
 
 // Copies go in a hidden folder: saving any other file in a mod's folder makes Herdr reload
 // the mod, which threw the tree away on every picture opened. The copy itself, and how it's
@@ -712,6 +713,8 @@ export const viewerMethods = {
     if (this.imageFor !== file.path) {
       this.imageFor = file.path;
       this.imageShown = null;
+      this.imageZoom = 1;
+      this.imagePan = null;
       this.remoteSum = null;
     }
     this.imageReading = file;
@@ -760,16 +763,86 @@ export const viewerMethods = {
     });
   },
 
+  // LOCAL EDIT (2026-11-29): zoom and pan. A pinch or Cmd/Ctrl-scroll zooms around the pointer,
+  // plain scrolling pans a zoomed picture, a double-click (or the ×-label) goes back to fit.
+  // The zoom is relative to fit (1×), not to the picture's own pixels: Herdr gives no natural size.
+  // ponytail: pans by the fitted box, so a very wide or tall picture can pan into its own margin.
   imageView() {
     if (this.problem) return Message(this.problem);
     if (!this.imageShown) return Message("Loading…");
-    return h_flex()
+    const t = theme();
+    const k = settings().zoom || 1;
+    const z = this.imageZoom ?? 1;
+    const pan = this.imagePan ?? { x: 0, y: 0 };
+    const box = this.imageBox;
+    const at = (e) => (e.local_position ? { x: e.local_position.x / k, y: e.local_position.y / k } : null);
+    const picture = box
+      ? image(this.imageShown)
+          .absolute()
+          .left((box.width - box.width * z) / 2 + pan.x)
+          .top((box.height - box.height * z) / 2 + pan.y)
+          .w(box.width * z)
+          .h(box.height * z)
+      : image(this.imageShown).size_full();
+    const frame = div()
       .id("viewer-image")
-      .flex_1()
-      .min_h(0)
-      .min_w(0)
-      .p(16)
-      .child(image(this.imageShown).flex_1().min_w(0).h_full());
+      .relative()
+      .size_full()
+      .overflow_hidden()
+      .on_size_change((size, cx) => {
+        this.imageBox = { width: size.width / k, height: size.height / k };
+        this.imagePan = this.clampPan(this.imagePan ?? { x: 0, y: 0 }, this.imageZoom ?? 1);
+        cx.notify();
+      })
+      .on_pinch((e, cx) => this.zoomImage(1 + e.delta, at(e), cx))
+      .on_scroll_wheel((e, cx) => {
+        if (e.modifiers.platform || e.modifiers.control) return this.zoomImage(Math.exp(e.delta.y / 200), at(e), cx);
+        if (z === 1) return;
+        this.imagePan = this.clampPan({ x: pan.x + e.delta.x / k, y: pan.y + e.delta.y / k }, z);
+        cx.notify();
+      })
+      .on_click((e, cx) => {
+        if (e.click_count === 2) this.zoomImage(0, null, cx);
+      })
+      .child(picture);
+    if (box)
+      frame.child(
+        h_flex()
+          .absolute()
+          .bottom(8)
+          .right(8)
+          .p(3)
+          .gap(2)
+          .rounded(7)
+          .bg(`${t.background.slice(0, 7)}E6`)
+          .child(TextButton({ id: "viewer-image-out", label: "−", disabled: z === 1, onClick: (cx) => this.zoomImage(1 / 1.25, null, cx) }))
+          .child(TextButton({ id: "viewer-image-fit", label: z === 1 ? "Fit" : `${z.toFixed(1)}×`, onClick: (cx) => this.zoomImage(0, null, cx) }))
+          .child(TextButton({ id: "viewer-image-in", label: "+", disabled: z === IMAGE_MAX_ZOOM, onClick: (cx) => this.zoomImage(1.25, null, cx) })),
+      );
+    return v_flex().flex_1().min_h(0).min_w(0).p(16).child(frame);
+  },
+
+  // The point under `at` (the frame's centre without one) stays where it is. A factor of 0 fits.
+  zoomImage(factor, at, cx) {
+    const box = this.imageBox;
+    if (!box) return;
+    const z0 = this.imageZoom ?? 1;
+    const z = Math.min(IMAGE_MAX_ZOOM, Math.max(1, z0 * factor));
+    if (z === z0) return;
+    const p = at ?? { x: box.width / 2, y: box.height / 2 };
+    const pan = this.imagePan ?? { x: 0, y: 0 };
+    const keep = (q, size, off) => q - ((q - size / 2 - off) * z) / z0 - size / 2;
+    this.imageZoom = z;
+    this.imagePan = this.clampPan({ x: keep(p.x, box.width, pan.x), y: keep(p.y, box.height, pan.y) }, z);
+    cx.notify();
+  },
+
+  clampPan(pan, z) {
+    const box = this.imageBox;
+    if (!box) return pan;
+    const mx = (box.width * (z - 1)) / 2;
+    const my = (box.height * (z - 1)) / 2;
+    return { x: Math.min(mx, Math.max(-mx, pan.x)), y: Math.min(my, Math.max(-my, pan.y)) };
   },
 
   // LOCAL EDIT (2026-11-28): Herdr loads images only from this computer, so a picture on another
