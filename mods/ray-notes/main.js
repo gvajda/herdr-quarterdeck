@@ -5,7 +5,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, theme, settings, appHome, readTextFile, writeTextFile, props, closeOverlay, nextCommand, focused } from "herdr";
+import { spaces, theme, settings, appHome, home, readTextFile, writeTextFile, props, closeOverlay, nextCommand, focused } from "herdr";
 import * as fs from "fs/promises";
 import { tr } from "./i18n/i18n.js";
 import { ringColor, ringOut, ringProbe } from "./focus-ring.js";
@@ -40,6 +40,44 @@ const folder = () => `${appHome()}/ray-notes`;
 function fileFor(space) {
   const name = space.id.replace(/[\/\\:*?"<>|]+/g, "_");
   return `${folder()}/${name}.md`;
+}
+
+// LOCAL EDIT (2026-11-30): notes are keyed by space id, so closing and reopening a space lost its
+// note. index.json remembers each note's space name/folder; a space with no note of its own adopts
+// the newest closed space's note with the same name (case-insensitive), else the same folder (not ~).
+const indexFile = () => `${folder()}/index.json`;
+const norm = (s) => (s ?? "").trim().toLowerCase();
+async function readIndex() {
+  try { return JSON.parse((await readTextFile(indexFile())) ?? "{}"); } catch { return {}; }
+}
+// ponytail: whole-file rewrite, last writer wins between the panel and the window copy; harmless here.
+const writeIndex = (idx) => fs.writeFile(indexFile(), JSON.stringify(idx, null, 1));
+async function remember(space) {
+  if (!space) return;
+  const idx = await readIndex();
+  const e = idx[space.id];
+  if (e && e.name === space.name && e.folder === space.folder) return;
+  idx[space.id] = { name: space.name, folder: space.folder ?? null, machine: space.machine ?? null, at: Date.now() };
+  await fs.mkdir(folder(), { recursive: true });
+  await writeIndex(idx);
+}
+// -> the adopted text, or null. Moves the closed space's note to this space's file.
+async function adopt(space) {
+  const live = new Set(spaces().map((s) => s.id));
+  const idx = await readIndex();
+  const closed = Object.entries(idx).filter(([id, e]) => !live.has(id) && (e.machine ?? null) === (space.machine ?? null));
+  const byName = closed.filter(([, e]) => norm(e.name) && norm(e.name) === norm(space.name));
+  const byFolder = space.folder && space.folder !== home() ? closed.filter(([, e]) => e.folder === space.folder) : [];
+  for (const [id] of (byName.length ? byName : byFolder).sort((a, b) => b[1].at - a[1].at)) {
+    const text = await readTextFile(fileFor({ id })).catch(() => null);
+    if (!text?.trim()) continue;
+    await writeTextFile(fileFor(space), text, null);
+    delete idx[id];
+    idx[space.id] = { name: space.name, folder: space.folder ?? null, machine: space.machine ?? null, at: Date.now() };
+    await writeIndex(idx);
+    return text;
+  }
+  return null;
 }
 
 export default class Notes extends View {
@@ -121,6 +159,7 @@ export default class Notes extends View {
       }
       this.disk = text;
       this.error = null;
+      await remember(this.space).catch(() => {});
       this.dirtySince = this.dirty ? Date.now() : null; // typed during the write: counts from now
     } catch (error) {
       this.dirty = true;
@@ -136,10 +175,13 @@ export default class Notes extends View {
     this.pending = file;
     cx.spawn(async (cx) => {
       await this.save();
-      const disk = file ? await readTextFile(file).catch(() => null) : null;
+      let disk = file ? await readTextFile(file).catch(() => null) : null;
+      if (file && disk === null) disk = await adopt(space).catch(() => null);
+      if (file && disk !== null) remember(space).catch(() => {});
       if (this.pending !== file) return; // another switch started meanwhile
       this.loading = true;
       this.file = file;
+      this.space = space;
       this.disk = disk;
       this.editor.set_value(disk ?? "");
       this.loading = false;
@@ -158,6 +200,7 @@ export default class Notes extends View {
     const t = theme();
     const space = spaces().find((s) => s.active);
     if ((space ? fileFor(space) : null) !== this.file) this.switchTo(space, cx);
+    else this.space = space; // keeps name/folder fresh for remember() on save
     // LOCAL EDIT (2026-11-28): a steady dot (fadeDot) replaces "Editing…" text that blinked on every pause.
     const state = this.error ? tr("Not saved") : "";
     return v_flex()
