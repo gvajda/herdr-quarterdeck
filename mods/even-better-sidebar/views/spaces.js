@@ -191,22 +191,34 @@ export class Spaces {
   trackPlaces(sp, ps, now) {
     const ids = new Set();
     const fresh = [];
+    this.pinKey ??= {};
     for (const s of sp) {
       ids.add(s.id);
       const p = placeOf(s, ps);
       if (!this.snap[s.id]) fresh.push([s.id, p]);
       this.snap[s.id] = p;
       delete this.gone[s.id];
+      // LOCAL EDIT (2026-11-30): an open space keeps the pin it matched, so a rename or a folder
+      // drift (its first terminal cd'd into a worktree) updates that pin instead of losing it;
+      // before, the pin kept the old unnamed name and reopened the space without its name.
+      const k = pinKeyOf(p) ?? this.pinKey[s.id];
+      if (k && pinned().some((q) => placeKey(q) === k)) {
+        this.pinKey[s.id] = k;
+        if (this.placesReady) refreshPin(p, k);
+      } else delete this.pinKey[s.id];
     }
     for (const [id, p] of Object.entries(this.snap)) {
       if (ids.has(id)) continue;
       this.gone[id] ??= now;
       if (now - this.gone[id] < CLOSED_MS) continue;
+      const k = this.pinKey[id];
       delete this.snap[id];
       delete this.gone[id];
+      delete this.pinKey[id];
       const layout = machines().find((k) => k.name === p.machine)?.layout ?? "ready";
       if (layout !== "ready") continue;
-      if (isPinned(p)) refreshPin(p);
+      if (k && pinned().some((q) => placeKey(q) === k)) refreshPin(p, k);
+      else if (isPinned(p)) refreshPin(p);
       else remember(p);
     }
     for (const [id, p] of fresh) {

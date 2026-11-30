@@ -66,8 +66,14 @@ export function unpin(p, closed, id) {
 }
 
 // A pinned space closed: keep its latest name and look, but not its folder, which is its key.
-export function refreshPin(p) {
-  setShared(PINNED, pinned().map((q) => (sameSpot(p, q) ? { ...q, name: p.name, named: p.named, color: p.color, look: p.look } : q)));
+// `key`: the pin this space held (see Spaces.trackPlaces), which still names it after its
+// folder drifted (a terminal cd'd into a worktree). Writes only when something changed.
+export function refreshPin(p, key) {
+  const hit = (q) => (key ? placeKey(q) === key : sameSpot(p, q));
+  const fresh = (q) => ({ ...q, name: p.name, named: p.named, color: p.color, look: p.look });
+  const list = pinned();
+  if (!list.some((q) => hit(q) && JSON.stringify(fresh(q)) !== JSON.stringify(q))) return;
+  setShared(PINNED, list.map((q) => (hit(q) ? fresh(q) : q)));
 }
 
 export function remember(p) {
