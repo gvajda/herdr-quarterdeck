@@ -15,6 +15,7 @@ import {
   REFERENCE,
   languageOf,
   markdownBlocks,
+  markKey,
   parentOf,
   parseHunks,
   resolvePath,
@@ -1186,6 +1187,26 @@ export const viewerMethods = {
       .id("viewer-actions")
       .gap(6)
       .items_center()
+      .when(Boolean(file), (el) =>
+        el.child(
+          TextButton({
+            id: "viewer-copy-path",
+            label: this.copiedPath ? "Copied" : "Copy path",
+            onClick: (cx) => {
+              // Relative to the repo's top like the tree's menu, else to the opened root.
+              const path = markKey(file.path);
+              const base = [this.top, file.root].filter(Boolean).map(markKey).find((b) => path.startsWith(`${b}/`));
+              cx.write_to_clipboard(base ? path.slice(base.length + 1) : path);
+              this.copiedPath = true;
+              cx.timer.after(COPIED_MS, (cx) => {
+                this.copiedPath = false;
+                cx.notify();
+              });
+              cx.notify();
+            },
+          }).tooltip("Copy relative path"),
+        ),
+      )
       .when(markdown && this.text !== undefined, (el) =>
         el.child(
           TextButton({

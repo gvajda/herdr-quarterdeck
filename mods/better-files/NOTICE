@@ -14,6 +14,8 @@ Changed in this copy:
 - actions/open.js: an "open" setting (split, default, or tab) for where a file opens; a closed
   viewer pane no longer counts as "already open" while another viewer stays in its tab.
 - views/viewer.js: a "Copy text" button on Markdown files copies the file's raw text.
+- views/viewer.js: a "Copy path" button on every opened file copies its path relative to the repo
+  (or the opened folder), as the tree menu's "Copy relative path" does.
 - views/find.js: Cmd-F (better-files.find, bound in keys.json) opens a find bar in a viewer that
   marks matches in the preview, the line view or the editor and steps through them.
 - views/viewer.js: with find matches in a Markdown block, the block stays one view (upstream's heading
