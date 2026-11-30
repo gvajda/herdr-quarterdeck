@@ -75,8 +75,17 @@ function title(tab, l) {
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
+// A plain command (hc run -- sh job.sh) reports nothing: live, it's working, unless all
+// that runs is a bare shell at its prompt. Finished ones leave the tree (only live kids show).
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "cmd"]);
+const commandStatus = (k) => {
+  const argv = k.foreground?.argv ?? k.argv ?? [];
+  const bin = (argv[0] ?? "").split(/[\\/]/).pop().replace(/^-/, "").replace(/\.exe$/i, "");
+  return argv.length <= 1 && SHELLS.has(bin) ? "idle" : "working";
+};
 const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
+  const raw = listed.get(k.address) ?? k.status;
+  const s = raw && raw !== "unknown" ? raw : commandStatus(k);
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
 const SORTS = [
