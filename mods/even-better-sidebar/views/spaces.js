@@ -192,19 +192,26 @@ export class Spaces {
     const ids = new Set();
     const fresh = [];
     this.pinKey ??= {};
+    // One open space holds a pin: the one that held it already, else the first to match.
+    // A second space in the same folder (a test space) must not rewrite its name and look.
+    const holder = {};
+    for (const [id, k] of Object.entries(this.pinKey)) if (sp.some((s) => s.id === id)) holder[k] ??= id;
     for (const s of sp) {
       ids.add(s.id);
       const p = placeOf(s, ps);
-      if (!this.snap[s.id]) fresh.push([s.id, p]);
+      const isNew = !this.snap[s.id];
+      if (isNew) fresh.push([s.id, p]);
       this.snap[s.id] = p;
       delete this.gone[s.id];
       // LOCAL EDIT (2026-11-30): an open space keeps the pin it matched, so a rename or a folder
       // drift (its first terminal cd'd into a worktree) updates that pin instead of losing it;
       // before, the pin kept the old unnamed name and reopened the space without its name.
+      // Not while it's new: it has no look yet, and the fresh loop below first gives it the pin's.
       const k = pinKeyOf(p) ?? this.pinKey[s.id];
-      if (k && pinned().some((q) => placeKey(q) === k)) {
+      if (k && (holder[k] ?? s.id) === s.id && pinned().some((q) => placeKey(q) === k)) {
+        holder[k] = s.id;
         this.pinKey[s.id] = k;
-        if (this.placesReady) refreshPin(p, k);
+        if (this.placesReady && !isNew) refreshPin(p, k);
       } else delete this.pinKey[s.id];
     }
     for (const [id, p] of Object.entries(this.snap)) {
@@ -218,7 +225,7 @@ export class Spaces {
       const layout = machines().find((k) => k.name === p.machine)?.layout ?? "ready";
       if (layout !== "ready") continue;
       if (k && pinned().some((q) => placeKey(q) === k)) refreshPin(p, k);
-      else if (isPinned(p)) refreshPin(p);
+      else if (isPinned(p) && !Object.values(this.pinKey).includes(pinKeyOf(p))) refreshPin(p);
       else remember(p);
     }
     for (const [id, p] of fresh) {
