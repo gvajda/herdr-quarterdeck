@@ -154,6 +154,7 @@ export const viewerMethods = {
     if (file && isImage(file.path)) return this.readImage(cx);
     if (!file || this.reading) return;
     this.reading = file;
+    const gen = this.tickGen;
     cx.spawn(async (cx) => {
       let shown, raw;
       try {
@@ -164,6 +165,8 @@ export const viewerMethods = {
       }
       if (this.reading === file) this.reading = null;
       if (this.file !== file) return;
+      // A tick is being written, or was made after this read began: what was read is older.
+      if (this.ticking === file || gen !== this.tickGen) return;
       if (shown.problem) {
         this.problem = shown.problem;
         this.text = undefined;
@@ -614,25 +617,41 @@ export const viewerMethods = {
     return view.child(Editor.new(this.edit).flex_1().min_h(0));
   },
 
-  // A tick in the preview writes the file, if nothing changed it since it was read.
-  toggleTask(line, cx) {
+  // A tick in the preview writes the file, if nothing changed it since it was read. `shown`:
+  // the text the box was drawn from; a click on an older drawing is dropped. Ticks made while a
+  // write is out (a remote one takes seconds) go in the next write, and reads that started
+  // before the last tick are dropped (readFile), so a slow write never flips a box back.
+  toggleTask(line, shown, cx) {
     const file = this.file;
-    if (!this.canEdit() || this.ticking) return;
+    if (!this.canEdit() || shown !== this.text) return;
     const before = this.text;
     const next = toggleTaskLine(before, line);
     if (next === null) return;
-    this.ticking = true;
     this.text = next;
+    this.tickGen = (this.tickGen ?? 0) + 1;
     cx.notify();
+    if (this.ticking === file) return;
+    this.ticking = file;
     cx.spawn(async (cx) => {
+      let base = before;
+      let failed = false;
       try {
-        await this.saveText(file, next, before);
+        while (this.file === file && this.text !== base) {
+          const want = this.text;
+          await this.saveText(file, want, base);
+          base = want;
+        }
       } catch {
-        // Stale: show what's on disk; the next tick acts on that.
-        if (this.text === next) this.text = undefined;
+        failed = true;
+      }
+      // Reads that began while writing may hold the old text.
+      this.tickGen++;
+      if (this.ticking === file) this.ticking = null;
+      // Stale or failed: show what's on disk; the next tick acts on that.
+      if (failed) {
+        this.reading = null;
         this.readFile(cx);
       }
-      this.ticking = false;
       cx.notify();
     });
   },
@@ -640,6 +659,7 @@ export const viewerMethods = {
   previewTasks(block, i) {
     const t = theme();
     const editable = this.canEdit();
+    const shown = this.text;
     return v_flex()
       .id(`viewer-tasks-${i}`)
       .w_full()
@@ -678,7 +698,7 @@ export const viewerMethods = {
                     .hover((s) => s.border_color(t.accent))
                     .on_click((_e, cx) => {
                       cx.stop_propagation();
-                      this.toggleTask(item.line, cx);
+                      this.toggleTask(item.line, shown, cx);
                     }),
                 ),
             )

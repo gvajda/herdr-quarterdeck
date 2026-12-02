@@ -233,6 +233,8 @@ export function markdownBlocks(text, folder) {
     anchor = null;
   };
   let code = null;
+  // Task lines are counted in the whole file, front matter included, as toggleTaskLine counts them.
+  const offset = front ? front.end + 1 : 0;
   for (const [index, line] of source.entries()) {
     if (code) {
       const closes = FENCE.exec(line);
@@ -261,7 +263,7 @@ export function markdownBlocks(text, folder) {
     if (task) {
       const joins = blocks.at(-1)?.type === "tasks" && lines.every((l) => !l.trim());
       flush();
-      const item = { line: index, checked: task[2] !== " ", depth: Math.floor(task[1].replace(/\t/g, "  ").length / 2), text: task[3] + appendix, end: task[3].length };
+      const item = { line: index + offset, checked: task[2] !== " ", depth: Math.floor(task[1].replace(/\t/g, "  ").length / 2), text: task[3] + appendix, end: task[3].length };
       const last = blocks.at(-1);
       if (joins) last.items.push(item);
       else blocks.push({ type: "tasks", items: [item] });
