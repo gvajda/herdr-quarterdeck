@@ -29,6 +29,12 @@ export const SIZE = { group: 30, menu: 31, row: 28, icon: 26, iconSmall: 20 };
 export const Icon = (name, size = 14) =>
   svg(`mods/even-better-sidebar/icons/${name}.svg`).size(size).flex_none();
 
+// A session another agent started with `hc run` (an agent, not a command): a small
+// square on its icon's corner. `cut`: the row's background, so the square stands clear.
+export const sessionMark = (pic, t, cut = t.chrome) =>
+  div().relative().flex_none().child(pic)
+    .child(div().absolute().right(-3).bottom(-3).size(8).rounded(2).border(1.5).border_color(cut).bg(t.accent));
+
 export function Badge(text) {
   const t = theme();
   return div()

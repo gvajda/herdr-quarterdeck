@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay } from "herdr";
-import { TEXT, Icon, keyFor } from "./ui.js";
+import { TEXT, Icon, keyFor, sessionMark } from "./ui.js";
 import { stateCircle, percentChip, ORANGE } from "./claude.js";
 
 export class Help {
@@ -58,6 +58,10 @@ export class Help {
             "Context used", "Share of the model's window (1M for Claude 5, 200k before): green, yellow from 50%, red from 80%. Hover for the tokens."),
           row(iconText("bot", "2/17"), "Subagents", "Running (working or waiting) of all it started."),
           row(iconText("timer", "1h20m"), "Time spent working", "All its turns added up, the current one included."),
+        ]))
+        .child(section("Sessions started by an agent", [
+          row(sessionMark(Icon("bot", 16).text_color(t.foreground), t, t.popover), "Started with hc run",
+            "Its own agent, under the one that started it, with its context and time spent working. Kept as a tab, or once its starter ends, it gets its own row."),
         ]))
         .child(section("Subagent rows", [
           row(text("9%  12m"), "Context and run time", "Context used, then how long it has run (or ran, once finished)."),

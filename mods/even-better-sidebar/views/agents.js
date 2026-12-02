@@ -17,11 +17,12 @@ import {
   window,
   layout,
   nextCommand,
+  checking,
 } from "herdr";
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
-import { TEXT, mono, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, keyFor } from "./ui.js";
+import { TEXT, mono, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, keyFor, sessionMark } from "./ui.js";
 import { watchClaude, sessionFor, allAgents, claudeStatus, contextPercent, modelName, ago, percentChip, replyAge, stateDot, stateCircle, guides } from "./claude.js";
 import { build, rows as subRows } from "../tree.js";
 
@@ -88,6 +89,15 @@ const kidStatus = (k, listed) => {
   const s = raw && raw !== "unknown" ? raw : commandStatus(k);
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
+// A session another agent started with `hc run`: an agent of its own (Claude or any app
+// that reports), not a plain command. Kept (it has a pane) or orphaned (its parent ended,
+// it outlived it), it stands on its own: a row like any agent, not a branch under the parent.
+const isSession = (k) => Boolean(k.parent) && Boolean(k.program?.agent || sessionFor(k.address));
+// Orphans without a pane get one, once per address (a reload may ask again; Herdr keeps one pane).
+const adopted = new Set();
+// Time spent working: its finished turns, and the current one while it works.
+const workedMs = (s, now, working) => (s.worked ?? 0) + (working && s.promptAt ? Math.max(0, now - s.promptAt) : 0);
+
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -319,9 +329,24 @@ export class Agents {
 
   // Live sub-agents grouped by parent address so tree() builds in one pass.
   liveChildrenMap(all) {
+    const live = new Set(all.filter((k) => k.state === "live").map((k) => k.address));
+    const back = this.refocus;
+    if (back && focused()?.terminal === back.terminal) {
+      this.refocus = null;
+      if (back.pane) run("pane.focus", { pane: back.pane });
+    } else if (back && Date.now() - back.at > 5000) this.refocus = null;
     const map = new Map();
     for (const k of all) {
       if (k.state !== "live" || !k.parent) continue;
+      if (isSession(k) && (this.listed?.has(k.address) || !live.has(k.parent))) {
+        if (!this.listed?.has(k.address) && !adopted.has(k.address) && !checking()) {
+          adopted.add(k.address);
+          // Keeping shows its new tab: focus goes back where it was once it lands.
+          this.refocus = { terminal: k.address, pane: focused()?.pane ?? null, at: Date.now() };
+          run("terminal.keep", { terminal: k.address });
+        }
+        continue;
+      }
       let list = map.get(k.parent);
       if (!list) map.set(k.parent, (list = []));
       list.push(k);
@@ -348,6 +373,9 @@ export class Agents {
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
+    const cs = isSession(k) ? sessionFor(k.address) : null;
+    const pct = cs ? contextPercent(cs.s.reqModel ?? cs.s.model, cs.s.ctx) : null;
+    const worked = cs ? workedMs(cs.s, cs.now, st === "working") : 0;
     return h_flex()
       .id(`sub-${k.address}`)
       .pl(39)
@@ -378,13 +406,21 @@ export class Agents {
             .when(l === "└" || l === "├", (el) => el.border_b(1.5).rounded_bl(6)),
         ),
       )
-      .when(Boolean(pic), (el) => el.child(div().mr(8).child(pic)))
+      .when(Boolean(pic), (el) => el.child(div().mr(8).child(isSession(k) ? sessionMark(pic, t, on ? t.raised : t.chrome) : pic)))
       .child(
         div()
           .flex_1()
           .truncate()
           .text_color(on ? t.foreground : t.muted)
           .child(k.name || k.template || k.program?.name || k.address),
+      )
+      // A Claude session's context and time spent working, in a Claude subagent row's columns.
+      .when(Boolean(cs), (el) =>
+        el
+          .child(div().w(30).max_w(30).flex_none().overflow_hidden().flex().justify_end()
+            .when(pct !== null, (el) => el.child(percentChip(t, pct, TEXT.badge, cs.s.ctx).whitespace_nowrap())))
+          .child(div().w(44).max_w(44).mr(6).flex_none().overflow_hidden().text_right().whitespace_nowrap().font_family(mono())
+            .text_size(TEXT.badge).text_color(t.dim).tooltip("time spent working").child(worked >= 1000 ? ago(worked) : "")),
       )
       .child(this.status(t, { status: st }, compact, 6));
   }
@@ -486,6 +522,7 @@ export class Agents {
     this.migratePins(all);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
+    this.sessions = new Set(all.filter(isSession).map((k) => k.address));
     const childrenByParent = this.liveChildrenMap(all);
     const nested = new Set(
       unordered.flatMap((a) => this.tree(all, a.address, [], childrenByParent).map((s) => s.t.address)),
@@ -996,7 +1033,8 @@ export class Agents {
           this.toggleFold(a.address, cx);
         }),
       )
-      .child(pic);
+      .when(Boolean(this.sessions?.has(a.address)), (el) => el.tooltip("started by another agent (hc run)"))
+      .child(this.sessions?.has(a.address) ? sessionMark(pic, theme()) : pic);
   }
 
   // What a row is called: its tab's title, as Herdr's tab bar shows it, or with
