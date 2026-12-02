@@ -101,11 +101,17 @@ function lastRequest(text) {
   return out;
 }
 
+// Which user entries start a turn: the session's prompts (not tool results, meta or sidechain
+// entries); a subagent's messages from its coordinator (SendMessage), the start of the work
+// round Claude Code's task list times.
+const mainPrompt = (line) => !line.includes('"tool_result"') && !line.includes('"isMeta":true') && !line.includes('"isSidechain":true');
+const coordPrompt = (line) => line.includes('"The coordinator sent a message');
+
 // Time spent working: the sum of Claude's turn_duration entries, and when the current
-// turn began (the last prompt: a user entry that isn't a tool result), read once and then
-// only the bytes added since (kept in the cache). Whole lines only, in 8 MB slices; a
-// file that got shorter was rewritten and is read anew.
-function workTime(file, size, prev) {
+// turn began (the last prompt, as isPrompt says), read once and then only the bytes added
+// since (kept in the cache). Whole lines only, in 8 MB slices; a file that got shorter was
+// rewritten and is read anew.
+function workTime(file, size, prev, isPrompt = mainPrompt) {
   let { off, sum, turns, promptAt } = prev && prev.off <= size ? prev : { off: 0, sum: 0, turns: 0, promptAt: null };
   try {
     const fd = fs.openSync(file, "r");
@@ -118,7 +124,7 @@ function workTime(file, size, prev) {
         for (const line of buf.toString("utf8", 0, end).split("\n")) {
           const d = line.includes('"turn_duration"') && /"subtype":"turn_duration","durationMs":(\d+)/.exec(line);
           if (d) { sum += Number(d[1]); turns++; continue; }
-          if (!line.includes('"type":"user"') || line.includes('"tool_result"') || line.includes('"isMeta":true') || line.includes('"isSidechain":true')) continue;
+          if (!line.includes('"type":"user"') || !isPrompt(line)) continue;
           try { const e = JSON.parse(line); if (e.type === "user") promptAt = Date.parse(e.timestamp) || promptAt; } catch {}
         }
         off += end + 1;
@@ -176,12 +182,16 @@ function subagents(file) {
     // A 256 KB tail; a tool result bigger than that hides the last turn until the next one,
     // so the turn seen before stays meanwhile (as the session's own does).
     const seen = cache.subs?.[f];
-    let info = seen && st && seen.size === st.size ? seen : null;
+    // ponytail: only unfinished ones read their whole transcript for the coordinator's last
+    // message (all of them can be hundreds of MB); a finished one shows its whole run.
+    const running = meta.finished !== true;
+    let info = seen && st && seen.size === st.size && (!running || seen.work) ? seen : null;
     if (!info && st) {
       let text = "";
       try { text = tail(f, st.size, 256 * 1024); } catch {}
       const turn = lastTurn(text);
-      info = { size: st.size, ctx: turn?.ctx ?? seen?.ctx ?? null, model: turn?.model ?? seen?.model ?? null, stamp: lastStamp(text), act: activity(text, st.size <= 256 * 1024) };
+      info = { size: st.size, ctx: turn?.ctx ?? seen?.ctx ?? null, model: turn?.model ?? seen?.model ?? null, stamp: lastStamp(text), act: activity(text, st.size <= 256 * 1024),
+        work: running ? workTime(f, st.size, seen?.work, coordPrompt) : null };
     }
     if (info) fresh.subs[f] = info;
     // Its last entry's own timestamp, not mtime: a copy or backup touches every file.
@@ -190,7 +200,7 @@ function subagents(file) {
       id, parent: meta.parentAgentId ?? null, depth: meta.spawnDepth ?? 1,
       desc: meta.description ?? "", type: meta.agentType ?? "agent", model: meta.model ?? null,
       done: meta.finished === true, ctx: info?.ctx ?? null, act: info?.act ?? "busy", llm: info?.model ?? null,
-      start: Math.round(st?.birthtimeMs || st?.ctimeMs || 0), last: Math.round(last),
+      start: Math.round(st?.birthtimeMs || st?.ctimeMs || 0), last: Math.round(last), round: info?.work?.promptAt ?? null,
     };
   });
 }

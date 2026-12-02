@@ -835,8 +835,10 @@ export class Agents {
   }
 
   subAgentRow({ agent: s, lines }, cs, t, pic = () => null) {
-    // Running (or waiting): so far; finished or gone quiet: until its last write.
-    const took = s.active ? cs.now - s.start : s.last - s.start;
+    // Running (or waiting): since the coordinator's last message (else its start), as Claude
+    // Code's task list times it; finished or gone quiet: from start until its last write.
+    const took = s.active ? cs.now - (s.round ?? s.start) : s.last - s.start;
+    const tookTip = !s.active ? "ran for" : s.round ? `since the coordinator's last message · ${ago(cs.now - s.start)} since start` : "running for";
     const pct = contextPercent(s.llm, s.ctx);
     const tip = [s.desc, `${s.type}${s.model ? ` · ${s.model}` : ""}`,
       s.state === "quiet" ? `no output for ${ago(cs.now - s.last)}` : s.state === "waiting" ? "waiting for its subagents" : null]
@@ -851,7 +853,7 @@ export class Agents {
       .child(div().w(30).max_w(30).flex_none().overflow_hidden().flex().justify_end()
         .when(pct !== null, (el) => el.child(percentChip(t, pct, TEXT.badge, s.ctx).whitespace_nowrap())))
       .child(div().w(44).max_w(44).flex_none().overflow_hidden().text_right().whitespace_nowrap().font_family(mono()).text_size(TEXT.badge)
-        .text_color(t.dim).tooltip(s.active ? "running for" : "ran for").child(ago(took)))
+        .text_color(t.dim).tooltip(tookTip).child(ago(took)))
       // The same column as the main agent's circle (mx centers the smaller one under it).
       .child(div().w(9).flex().justify_center().child(stateCircle(t, s.state === "done" ? "finished" : s.state, 6)));
   }
