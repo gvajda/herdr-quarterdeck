@@ -89,8 +89,8 @@ const SPECS = {
   sql: { line: "--", block: ["/*", "*/"], anyCase: true },
   lua: { line: "--", keywords: LUA_KEYWORDS },
   hs: { line: "--", keywords: HS_KEYWORDS },
-  json: { keys: true, data: true },
-  jsonc: { ...C_LIKE, keys: true, keywords: NONE },
+  json: { keys: true, data: true, values: true },
+  jsonc: { ...C_LIKE, keys: true, keywords: NONE, values: true },
   yaml: { ...HASH, keys: true, data: true },
   toml: { ...HASH, keys: true, data: true },
   // An env file: `# notes`, `KEY=value` (or `export KEY=value`), values left as written.
@@ -175,8 +175,9 @@ export function fenceLanguage(word) {
 }
 
 // The colour of each kind of run, from the theme, close to One Dark's choices.
+// A theme file can override any kind with an extra colour named `syntax_<kind>` (cobalt2 does).
 export function syntaxColors(t) {
-  return {
+  const base = {
     keyword: t.ansi5,
     string: t.ansi2,
     comment: t.dim,
@@ -186,8 +187,11 @@ export function syntaxColors(t) {
     type: t.ansi3,
     tag: t.ansi1,
     attribute: t.ansi3,
-    property: t.ansi1,
+    property: t.ansi3,
+    value: t.ansi2, // a JSON string value; strings elsewhere stay `string`
   };
+  for (const kind of Object.keys(base)) base[kind] = t[`syntax_${kind}`] ?? base[kind];
+  return base;
 }
 
 // A language it doesn't know is left plain: guessing it as code coloured prose.
@@ -439,7 +443,7 @@ class Lexer {
     const end = closes(this.line, this.at + 1, quote);
     if (end < 0) return false;
     const key = this.spec.keys && /^\s*:/.test(this.line.slice(end));
-    this.emit(end, key ? "property" : "string");
+    this.emit(end, key ? "property" : this.spec.values ? "value" : "string");
     return true;
   }
 

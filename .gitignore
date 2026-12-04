@@ -23,6 +23,10 @@
 !/mods/ray-notes/
 !/mods/system-load/
 !/mods/tabs-graph/
+!/themes/
+/themes/*
+!/themes/catppuccin-*.json
+!/themes/cobalt2.json
 
 # Rewritten by Herdr, built, cached or personal
 *.d.ts

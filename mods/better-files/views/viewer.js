@@ -835,7 +835,7 @@ export const viewerMethods = {
           .p(3)
           .gap(2)
           .rounded(7)
-          .bg(`${t.background.slice(0, 7)}E6`)
+          .bg(`${t.surface.slice(0, 7)}E6`)
           .child(TextButton({ id: "viewer-image-out", label: "−", disabled: z === 1, onClick: (cx) => this.zoomImage(1 / 1.25, null, cx) }))
           .child(TextButton({ id: "viewer-image-fit", label: z === 1 ? "Fit" : `${z.toFixed(1)}×`, onClick: (cx) => this.zoomImage(0, null, cx) }))
           .child(TextButton({ id: "viewer-image-in", label: "+", disabled: z === IMAGE_MAX_ZOOM, onClick: (cx) => this.zoomImage(1.25, null, cx) })),
@@ -1318,7 +1318,7 @@ export const viewerMethods = {
       .min_w(0)
       .min_h(0)
       .overflow_hidden()
-      .bg(t.background)
+      .bg(t.surface)
       .text_color(t.foreground)
       .text_size(TEXT.body)
       .track_focus(this.findFocus);
@@ -1359,7 +1359,7 @@ export const viewerMethods = {
           .right(18)
           .p(3)
           .rounded(7)
-          .bg(`${t.background.slice(0, 7)}E6`)
+          .bg(`${t.surface.slice(0, 7)}E6`)
           .child(this.viewerActions()),
       );
     return root;

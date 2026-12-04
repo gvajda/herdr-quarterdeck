@@ -34,7 +34,7 @@ export function Panel({ id }) {
     .min_w(0)
     .min_h(0)
     .overflow_hidden()
-    .bg(t.background)
+    .bg(t.sidebar ?? t.surface) // ponytail: `sidebar` is a theme-file extra (cobalt2); other themes keep surface
     .text_color(t.foreground)
     .text_size(TEXT.body)
     .rounded(10)

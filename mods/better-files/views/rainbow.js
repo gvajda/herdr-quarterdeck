@@ -12,7 +12,7 @@
 
 const OPEN = "([{";
 const CLOSE = ")]}";
-const SKIP = new Set(["string", "comment"]);
+const SKIP = new Set(["string", "value", "comment"]);
 // Text that isn't code: brackets in prose and lists are punctuation, not nesting.
 const PROSE = new Set(["md", "markdown", "mdx", "txt", "text", "plaintext", "log", "csv"]);
 const WRONG = -1;
