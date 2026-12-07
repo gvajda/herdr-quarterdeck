@@ -209,7 +209,8 @@ export class Agents {
     this.nameBy = DEFAULT_SETTINGS.agent_name;
     cx.timer.every(30000, (cx) => cx.notify());
     // Claude's subagents: finished ones fold per parent; subAll folds them all.
-    this.subAll = false;
+    // LOCAL EDIT (2026-12-07): folded by default, and the tab bar's choice is kept across reloads.
+    this.subAll = localStorage.getItem("subs.folded") !== "0";
     this.subFlip = new Set();
     this.subsHidden = localStorage.getItem("subs.hidden") === "1";
     // Agents marked unread, like an email: they show blue until opened again.
@@ -966,6 +967,7 @@ export class Agents {
       muted: true,
       onClick: (cx) => {
         this.subAll = !this.subAll;
+        localStorage.setItem("subs.folded", this.subAll ? "1" : "0");
         this.subFlip.clear();
         cx.notify();
       },
