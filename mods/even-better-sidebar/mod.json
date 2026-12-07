@@ -4,7 +4,8 @@
   "place": "none",
   "title": "Even Better Sidebar",
   "settings": {
-    "agent_name": "title"
+    "agent_name": "title",
+    "worktrees": "merged"
   },
   "overlay": {
     "kind": "dialog",

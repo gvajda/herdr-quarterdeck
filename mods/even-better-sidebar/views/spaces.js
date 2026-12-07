@@ -643,6 +643,7 @@ export class Spaces {
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     const out = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
+    this.merged = new Map(); // main space ID -> its worktree spaces, for settings.worktrees "merged"
     for (const r of list) {
       if (nested(r)) continue;
       const first = r.g && !r.g.linked && !placed.has(r.g.repo);
@@ -650,6 +651,7 @@ export class Spaces {
       out.push({ ...r, tree: null, kids: kids.length });
       if (!first) continue;
       placed.add(r.g.repo);
+      this.merged.set(r.w.id, kids.map((k) => k.w));
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
     const keys = this.keyed(sp);
@@ -779,13 +781,17 @@ export class Spaces {
     const draw = (r) => {
       // ponytail: the rail leaves closed pins out; it has no room to tell them apart.
       if (r.ghost) return collapsed ? [] : [this.row(r, t)];
+      // LOCAL EDIT (2026-12-07): worktrees "merged" draws no worktree rows; the main space's
+      // `under` lists their agents, and the main group stands in for a shown worktree space.
+      const merging = this.mergingWorktrees(collapsed);
+      if (merging && r.tree) return [];
       const group = collapsed
         ? this.compact(r, t)
         : v_flex()
             .flex_none()
             .child(this.row(r, t))
             .children(this.under?.(r) ?? []);
-      if (r.w.active) this.shownGroup = group;
+      if (r.w.active || (merging && this.worktreesOf(r.w).some((k) => k.active))) this.shownGroup = group;
       return [group];
     };
     const remote = [
@@ -1266,6 +1272,16 @@ export class Spaces {
   }
   // ── Expanded/compact rows and sidebar rendering ──────────────────────────
 
+  // Worktree spaces fold into their main space's row: only where agents hang under rows.
+  mergingWorktrees(collapsed = false) {
+    return this.settings.worktrees === "merged" && Boolean(this.under) && !collapsed;
+  }
+
+  // The open worktree spaces a main space's row stands for when merging, else none.
+  worktreesOf(w) {
+    return this.mergingWorktrees() ? (this.merged?.get(w.id) ?? []) : [];
+  }
+
   row(r, t) {
     const { w, g, tree, key } = r;
     const dragged = (el) => el.when(spaceSortOf().id === "manual" && this.pressed === key && this.over !== key, (e) => e.opacity(0.5));
@@ -1277,7 +1293,7 @@ export class Spaces {
     const status = this.checkoutStatus(w);
     const hasPRLine = Boolean(status?.error);
     // One row is lit: under the lists view, the focused agent beneath takes it.
-    const lit = w.active && !this.quiet?.(w);
+    const lit = (w.active || this.worktreesOf(w).some((k) => k.active)) && !this.quiet?.(w);
     const row = v_flex()
       .relative()
       .id(`space-${w.id}`)

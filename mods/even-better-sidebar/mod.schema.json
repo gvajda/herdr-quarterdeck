@@ -102,6 +102,19 @@
             "title": "Terminal title"
           },
           "default": "tab"
+        },
+        "worktrees": {
+          "title": "Worktree spaces",
+          "description": "In the Spaces tab of the combined view: give each open worktree space its own row under its main space, or hide those rows and list their agents directly under the main space.",
+          "enum": [
+            "nested",
+            "merged"
+          ],
+          "x-labels": {
+            "nested": "Own rows",
+            "merged": "Agents under main space"
+          },
+          "default": "nested"
         }
       }
     }

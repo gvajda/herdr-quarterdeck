@@ -86,7 +86,9 @@ export class Lists {
     // Only agents show under a space; tabs with none (plain terminals) don't.
     // A tab with several agents is one branch: its rows on a shaded band, no room taken.
     this.spaces.under = ({ w, tree, kids }) => {
-      const groups = groupTabs(w.tabs, all, pins);
+      if (this.spaces.mergingWorktrees()) kids = 0; // no worktree rows follow: the line ends with the agents
+      // Merged worktree spaces' tabs come after the main space's own.
+      const groups = groupTabs([...w.tabs, ...this.spaces.worktreesOf(w).flatMap((k) => k.tabs)], all, pins);
       order.push(...groups.flatMap((g) => g.agents.map((a) => a.address)));
       const before = tree ? [tree.startsWith("└") ? "" : "│"] : [];
       const firstLoose = groups.some((g) => g.pinned) ? groups.findIndex((g) => !g.pinned) : -1;
@@ -110,7 +112,8 @@ export class Lists {
       });
     };
     // One row lit: a space whose focused tab shows beneath it leaves it to that row or band.
-    this.spaces.quiet = (w) => lit !== null && w.tabs.some((tab) => tab.id === lit.tab);
+    this.spaces.quiet = (w) =>
+      lit !== null && [w, ...this.spaces.worktreesOf(w)].some((s) => s.tabs.some((tab) => tab.id === lit.tab));
     const body = this.spaces.body(t, false, this.spaces.createFrame({ sp: view.sp, ps: view.allPanes }));
     setAgentOrder(order);
     return root.child(body);
