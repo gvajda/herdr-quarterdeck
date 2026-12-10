@@ -1,0 +1,26 @@
+#!/bin/sh
+# Claude Code's Ctrl+G editor ("edit prompt in external editor"): hands the prompt to Herdr's
+# prompt-composer pop-up instead of a terminal editor. Set as EDITOR in ~/.claude/settings.json.
+#
+# It labels its own terminal herdr.compose=<file> (labels reach Herdr from any machine), then
+# waits for <file>.done, which the pop-up writes after saving the text back into <file>.
+# .done says "send" (Claude then gets Enter, once it has read the prompt back) or "keep".
+# Outside Herdr (no HC_TERMINAL_ID) or without hc, it opens a terminal editor instead:
+# HERDR_COMPOSE_FALLBACK, else nvim, else vi.
+
+fb=${HERDR_COMPOSE_FALLBACK:-$(command -v nvim 2>/dev/null || echo vi)}
+for f; do :; done # the prompt file is the last argument
+if [ -z "$HC_TERMINAL_ID" ] || ! command -v hc >/dev/null 2>&1 || [ -z "$f" ]; then
+  exec "$fb" "$@"
+fi
+done="$f.done"
+rm -f "$done"
+hc label "$HC_TERMINAL_ID" "herdr.compose=$f" >/dev/null 2>&1 || exec "$fb" "$@"
+trap 'hc label "$HC_TERMINAL_ID" herdr.compose= >/dev/null 2>&1; rm -f "$done"' EXIT
+trap 'exit 1' INT TERM HUP
+# ponytail: polls a file every 0.2 s; Ctrl+C here gives the prompt back unchanged.
+while [ ! -e "$done" ]; do sleep 0.2; done
+if [ "$(cat "$done")" = send ]; then
+  # Claude reads the prompt back after this exits; press Enter once it has.
+  (sleep 0.6; hc keys "$HC_TERMINAL_ID" enter >/dev/null 2>&1) &
+fi

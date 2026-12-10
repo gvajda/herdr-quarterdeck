@@ -213,6 +213,17 @@
   },
   "floating": [
     {
+      "id": "prompt-composer-watch",
+      "content": {
+        "mod": "prompt-composer",
+        "props": {
+          "mode": "watch"
+        }
+      },
+      "edge": "bottom",
+      "align": "start"
+    },
+    {
       "id": "better-files-opener",
       "content": {
         "mod": "better-files",

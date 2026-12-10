@@ -1,0 +1,9 @@
+{
+ "place": "none",
+ "title": "Prompt",
+ "overlay": {
+  "kind": "dialog",
+  "width": 620,
+  "height": 400
+ }
+}

@@ -5,7 +5,8 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, theme, settings, appHome, home, readTextFile, writeTextFile, props, closeOverlay, nextCommand, focused } from "herdr";
+import { spaces, theme, settings, appHome, home, readTextFile, writeTextFile, props, closeOverlay, nextCommand, focused, agents } from "herdr";
+import { label, sendTo, blockAt, cleanBlock } from "./send.js";
 import * as fs from "fs/promises";
 import { tr } from "./i18n/i18n.js";
 import { ringColor, ringOut, ringProbe } from "./focus-ring.js";
@@ -114,6 +115,7 @@ export default class Notes extends View {
     // LOCAL EDIT (2026-11-28): "focusable" in mod.json lets pane.go (cmd-alt-arrows) stop here;
     // the app then sends "focus" and the editor takes the keyboard. pane.go leaves again.
     this.editor.on("blur", (_e, cx) => { if (this.ringOn) { this.ringOn = false; cx.notify(); } });
+    this.editor.on("submit", (e, cx) => { if (e.secondary) this.kick(cx); }); // LOCAL EDIT (2026-12-09)
     cx.spawn(async (cx) => {
       for (;;) {
         if ((await nextCommand()) !== "focus") continue;
@@ -196,6 +198,47 @@ export default class Notes extends View {
     await this.save();
   }
 
+  // LOCAL EDIT (2026-12-09): Send (button, cmd-enter). The focused pane's agent; while Notes
+  // itself has the focus, the agent focused last in this space.
+  target() {
+    const f = focused(), live = agents();
+    return live.find((a) => a.address === f?.terminal)
+      ?? live.find((a) => a.address === this.lastAgent && a.space === this.space?.id) ?? null;
+  }
+
+// ⌘↵: the editor's own submit (secondary = cmd) or, failing that, the key on its wrapper.
+  // Both can fire for one press; the second within half a second is the same press.
+  kick(cx) {
+    const now = Date.now();
+    if (now - (this.kicked ?? 0) < 500) return;
+    this.kicked = now;
+    cx.spawn(async (cx) => this.send(cx));
+  }
+
+  // The selection, else the block around the cursor (between `---` lines): sent, then deleted.
+  async send(cx) {
+    const agent = this.target();
+    if (this.sending || !agent) return;
+    const text = this.editor.value();
+    const sel = this.editor.selected_range();
+    const lo = Math.min(sel.start, sel.end), hi = Math.max(sel.start, sel.end);
+    const r = lo !== hi ? { start: lo, end: hi, delStart: lo, delEnd: hi } : blockAt(text, lo);
+    const body = cleanBlock(text.slice(r.start, r.end));
+    if (!body) return;
+    this.sending = true;
+    cx.notify();
+    const ok = await sendTo(agent, body);
+    this.sending = false;
+    if (ok) {
+      // ponytail: typed into meanwhile, the sent text is found again by content (first match);
+      // gone altogether, nothing is deleted.
+      const sent = text.slice(r.delStart, r.delEnd), now = this.editor.value();
+      const at = now.slice(r.delStart, r.delEnd) === sent ? r.delStart : now.indexOf(sent);
+      if (at >= 0) { this.editor.set_selected_range({ start: at, end: at + sent.length }); this.editor.replace(""); }
+    }
+    cx.notify();
+  }
+
   render(cx) {
     const t = theme();
     const space = spaces().find((s) => s.active);
@@ -203,6 +246,9 @@ export default class Notes extends View {
     else this.space = space; // keeps name/folder fresh for remember() on save
     // LOCAL EDIT (2026-11-28): a steady dot (fadeDot) replaces "Editing…" text that blinked on every pause.
     const state = this.error ? tr("Not saved") : "";
+    const ft = focused()?.terminal;
+    if (ft && agents().some((a) => a.address === ft)) this.lastAgent = ft;
+    const agent = space ? this.target() : null;
     return v_flex()
       .id("ray-notes")
       .size_full()
@@ -218,6 +264,14 @@ export default class Notes extends View {
         .child(div().flex_none().font_semibold().child(tr("Notes")))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(space?.name ?? ""))
         .child(div().flex_none().text_size(12).text_color(this.error ? t.blocked : t.dim).when(Boolean(this.error), (el) => el.id("note-error").tooltip(this.error)).child(state))
+        .when(Boolean(space), (el) => el.child(div().id("note-send").flex_none().h(24).px(9).flex().items_center().rounded(6)
+          .text_size(12).border_1().border_color(t.border)
+          .text_color(agent ? t.foreground : t.dim)
+          .when(Boolean(agent) && !this.sending, (el) => el.hover((s) => s.bg(t.hover)))
+          .tooltip(agent ? tr("Send to {who} (⌘↵): the selection, or the part between --- lines", { who: label(agent) }) : tr("No agent in the focused pane"))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => cx.spawn(async (cx) => this.send(cx)))
+          .child(this.sending ? tr("Sending…") : tr("Send"))))
         .when(!this.error, (el) => el.child(div().id("note-saved").flex_none().size(6).rounded(3).bg(t.muted)
           .opacity(this.dot)
           .tooltip(this.dot > DOT_SAVED ? tr("Unsaved changes") : tr("Saved"))))
@@ -230,7 +284,9 @@ export default class Notes extends View {
       .when(Boolean(space) && !this.dirty && !this.editor.value(), (el) => el.child(
         div().flex_none().px(14).pt(10).text_size(12.5).text_color(t.dim).child(tr("Click below and write anything for this space. It's saved as Markdown."))))
       .child(space
-        ? div().flex_1().min_h(0).px(6).py(4).child(Editor.new(this.editor))
+        ? div().id("note-editor").flex_1().min_h(0).px(6).py(4)
+          .on_key_down((e, cx) => { if (e.keystroke === "cmd-enter") { cx.stop_propagation(); this.kick(cx); } })
+          .child(Editor.new(this.editor))
         : div().p(14).text_color(t.dim).child(tr("Open a space to take notes for it.")));
   }
 }
