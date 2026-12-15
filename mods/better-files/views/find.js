@@ -70,6 +70,7 @@ export const findMethods = {
   // What's on screen to search: the preview, the line view, or an editor's text.
   findMode() {
     if (this.editing && this.edit) return "edit";
+    if (this.showsBoard()) return "board";
     if (this.showsPreview()) return "preview";
     return this.gutterOn ? "lines" : "code";
   },
@@ -92,6 +93,7 @@ export const findMethods = {
         else if (block.type === "tasks") block.items.forEach((item) => add(`b${i}t${item.line}`, findIn(item.text, query, item.end)));
         else if (block.type === "code") block.text.split("\n").forEach((line, l) => add(`b${i}l${l}`, findIn(line, query)));
       });
+    else if (mode === "board") this.boardPieces().forEach(([at, text]) => add(at, findIn(text, query)));
     else if (mode === "lines") this.fileLines().forEach((line, n) => add(`l${n + 1}`, findIn(line, query)));
     else if (mode === "code" || mode === "edit") add("text", findIn(source ?? "", query));
     const byAt = new Map();
@@ -122,6 +124,7 @@ export const findMethods = {
     const { list, mode } = this.findMatches();
     const hit = list[this.findAt];
     if (hit && mode === "preview") this.previewScroll.scroll_to_item(Number(/^b(\d+)/.exec(hit.at)[1]));
+    else if (hit && mode === "board") this.revealCard(hit.at);
     else if (hit && mode === "lines") {
       const number = Number(hit.at.slice(1));
       const row = (this.rowsShown ?? []).findIndex((r) => r.number === number && r.type !== "old" && r.type !== "removed");

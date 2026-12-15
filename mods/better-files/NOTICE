@@ -24,3 +24,6 @@ Changed in this copy:
   blocks, each with a setting (settings.rainbow.brackets / .indent, on by default).
 - views/viewer.js: pictures zoom (pinch or Cmd/Ctrl-scroll, around the pointer, up to 16x fit) and pan
   (scroll) inside their frame; a double-click or the corner's Fit label goes back to fit.
+- files/board.js, views/board.js: a Markdown file named in settings.boards (default BOARD.md, * and ?
+  allowed) opens as a kanban board in the Obsidian Kanban plugin's format. View only. Written from the
+  format; no code from the plugin.

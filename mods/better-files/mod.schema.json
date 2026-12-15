@@ -136,6 +136,18 @@
           ],
           "default": "preview"
         },
+        "boards": {
+          "title": "Kanban boards",
+          "description": "Names of Markdown files that open as a board of lanes and cards (the Obsidian Kanban format). * stands for any text and ? for one character, such as *.board.md. Empty: none.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [
+            "BOARD.md"
+          ]
+        },
         "rainbow": {
           "type": "object",
           "additionalProperties": false,

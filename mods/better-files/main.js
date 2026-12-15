@@ -10,7 +10,7 @@
 //   actions/outside.js    code editors, Finder/Explorer/the file manager
 //   actions/agents.js     sending a file to an agent
 //   actions/menus.js      popup menus
-//   views/tree.js, filter.js, tools.js, viewer.js, context-menu.js   the drawing
+//   views/tree.js, filter.js, tools.js, viewer.js, board.js, context-menu.js   the drawing
 //   views/keys.js         the tree from the keyboard
 // files/model.js says what the data means; views/ui.js holds every look but the token
 // colours: syntax.js colours the file view's code, and Better Changes has the same file.
@@ -32,8 +32,9 @@ import { keyMethods } from "./views/keys.js";
 import { viewerMethods } from "./views/viewer.js";
 import { contextMenuMethods } from "./views/context-menu.js";
 import { findMethods } from "./views/find.js";
+import { boardMethods } from "./views/board.js";
 
-const DEFAULT_SETTINGS = { refresh: { tree: "10s", file: "2s" }, editors: [], fileManager: { name: "", command: [] }, gutter: true, markdown: "preview", open: "split", rainbow: { brackets: true, indent: true, indentOpacity: 22 } };
+const DEFAULT_SETTINGS = { refresh: { tree: "10s", file: "2s" }, editors: [], fileManager: { name: "", command: [] }, gutter: true, markdown: "preview", boards: ["BOARD.md"], open: "split", rainbow: { brackets: true, indent: true, indentOpacity: 22 } };
 const SYNC_MS = 300;
 const CLEANUP_KEY = "better-files.cleanup";
 const CLEANUP_OVERFLOW = "better-files.cleanupOverflow";
@@ -81,6 +82,11 @@ class BetterFiles extends View {
     this.gutterOn = true;
     this.markdownDefault = DEFAULT_SETTINGS.markdown;
     this.rainbowOn = DEFAULT_SETTINGS.rainbow;
+    this.boardNames = DEFAULT_SETTINGS.boards;
+    this.laneViews = new Map();
+    this.boardScroll = ScrollHandle.new();
+    // ponytail: made here, as render can't make one; a board's lanes past 32 scroll but find can't reveal in them.
+    this.laneScrolls = Array.from({ length: 32 }, () => ScrollHandle.new());
     this.hunks = [];
     this.openHunks = new Set();
     // The preview's position, so an `#anchor` link can scroll it. A handle must be made here.
@@ -92,6 +98,7 @@ class BetterFiles extends View {
     cx.spawn(async (cx) => {
       const { settings } = await loadSettings("better-files", DEFAULT_SETTINGS);
       this.markdownDefault = settings.markdown === "code" ? "code" : "preview";
+      this.boardNames = settings.boards;
       if (JSON.stringify(settings.rainbow) !== JSON.stringify(this.rainbowOn)) {
         this.rainbowOn = settings.rainbow;
         this.runsFor = null; // Colour the lines and code blocks again.
@@ -392,6 +399,7 @@ Object.assign(
   viewerMethods,
   contextMenuMethods,
   findMethods,
+  boardMethods,
 );
 
 export default BetterFiles;

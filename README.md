@@ -53,6 +53,9 @@ that runs code or types into terminals, here or on another machine (`hc run`, `h
 - **Quota details:** click the pace bar in a machine header.
 - `settings.json` uses the font Illinois Mono for terminals and the sidebar's numbers, and Lexend for the other panels. Without Illinois Mono, terminals fall back to JetBrains Mono and the sidebar's numbers to Geist Mono; without Lexend, install it or remove `ui_font`.
 
+- **Kanban boards:** a Markdown file named `BOARD.md` opens as lanes and cards (the Obsidian Kanban format, view only).
+  Other names: `"settings": { "boards": ["BOARD.md", "*.board.md"] }` in `mods/better-files/mod.json`.
+
 ## What runs
 
 - `quota-pace` runs `quota-axi --json` on each connected machine every 2 minutes.

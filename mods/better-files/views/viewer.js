@@ -898,7 +898,7 @@ export const viewerMethods = {
   },
 
   showsPreview() {
-    return !this.editing && Boolean(this.file && isMarkdown(this.file.path)) && this.markdownView() === "preview";
+    return !this.editing && !this.showsBoard() && Boolean(this.file && isMarkdown(this.file.path)) && this.markdownView() === "preview";
   },
 
   // Split once per version of the file, like the code view's lines.
@@ -1191,9 +1191,12 @@ export const viewerMethods = {
     const editors = file?.on ? [] : foundEditors();
     const markdown = Boolean(file && isMarkdown(file.path));
     const previewing = this.showsPreview();
+    const board = this.isBoard();
+    const boarding = this.showsBoard();
     const showView = (view) => (cx) => {
       if (!this.leaveEdit(cx)) return;
-      this.setViewer(this.viewerId, { markdown: view });
+      // On a board, Preview and Code also say "not as a board"; other files leave that choice alone.
+      this.setViewer(this.viewerId, view === "board" ? { board: true } : { markdown: view, ...(board ? { board: false } : {}) });
       cx.notify();
     };
     const editing = Boolean(this.editing);
@@ -1201,7 +1204,7 @@ export const viewerMethods = {
     // A dot while typing is waiting to be saved.
     const editLabel = editing && (this.dirty() || this.saving) ? "Edit •" : "Edit";
     // Only changes that replaced something have old lines to show.
-    const openable = this.gutterOn && !previewing && !this.editing ? (this.hunks ?? []).filter((hunk) => hunk.old.length).map(hunkKey) : [];
+    const openable = this.gutterOn && !previewing && !boarding && !this.editing ? (this.hunks ?? []).filter((hunk) => hunk.old.length).map(hunkKey) : [];
     const allOpen = openable.length > 0 && openable.every((key) => this.openHunks.has(key));
     return h_flex()
       .id("viewer-actions")
@@ -1249,8 +1252,9 @@ export const viewerMethods = {
           h_flex()
             .id("viewer-view")
             .gap(2)
+            .when(board, (el) => el.child(TextButton({ id: "viewer-view-board", label: "Board", active: boarding, onClick: showView("board") })))
             .child(TextButton({ id: "viewer-view-preview", label: "Preview", active: previewing, onClick: showView("preview") }))
-            .child(TextButton({ id: "viewer-view-code", label: "Code", active: !previewing && !editing, onClick: showView("code") }))
+            .child(TextButton({ id: "viewer-view-code", label: "Code", active: !previewing && !boarding && !editing, onClick: showView("code") }))
             .when(editable, (el) =>
               el.child(TextButton({ id: "viewer-view-edit", label: editLabel, active: editing, onClick: (cx) => this.startEdit(cx) })),
             ),
@@ -1346,6 +1350,7 @@ export const viewerMethods = {
     else if (this.problem) root.child(Message(this.problem));
     else if (this.editing && this.edit) root.child(this.editView());
     else if (this.text === undefined) root.child(Message(head ? "Loading…" : "This tab has no file."));
+    else if (this.showsBoard()) root.child(this.boardView());
     else if (this.showsPreview()) root.child(this.previewView());
     else if (this.gutterOn) root.child(this.linesView());
     else root.child(v_flex().flex_1().min_h(0).child(Editor.new(this.code).flex_1().min_h(0)));
