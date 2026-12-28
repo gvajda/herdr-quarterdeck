@@ -25,6 +25,7 @@ import { DEFAULT_SETTINGS } from "../defaults.js";
 import { TEXT, mono, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, keyFor, sessionMark } from "./ui.js";
 import { watchClaude, sessionFor, allAgents, claudeStatus, contextPercent, modelName, ago, percentChip, replyAge, stateDot, stateCircle, guides } from "./claude.js";
 import { build, rows as subRows } from "../tree.js";
+import { rowName } from "../tabs.js";
 
 const UNREAD_ACTION = "even-better-sidebar.unread";
 
@@ -576,6 +577,8 @@ export class Agents {
       shownTab: focus?.tab,
       list,
       label,
+      tabById,
+      tabCounts,
       groups: this.makeGroups(pinned, rest, groupOf, byPriority, urgency),
     };
   }
@@ -1040,18 +1043,23 @@ export class Agents {
   }
 
   // What a row is called: its tab's title, as Herdr's tab bar shows it, or with
-  // `agent_name: "title"` the terminal's live title, what the agent says it's doing.
-  // Either falls back to the other. The icon says which agent it is.
-  rowName(a, label) {
-    const tab = a.tab_name || label;
-    return this.nameBy === "title" ? clean(a.title) || tab : tab;
+  // `agent_name: "title"` the terminal's live title, what the agent says it's doing,
+  // unless someone named the tab. The icon says which agent it is.
+  rowName(a, view) {
+    return rowName({
+      by: this.nameBy,
+      tab: view.tabById.get(a.tab) ?? { name: a.tab_name, named: false },
+      many: view.tabCounts.get(a.tab) > 1,
+      live: clean(a.title),
+      program: a.program?.name,
+      label: view.label(a),
+    });
   }
 
   // The row's name, then quietly its space; nested under its space's row, its program.
   agentName(a, view, t) {
-    const label = view.label(a);
     const namesSpace = !view.nested;
-    const name = this.rowName(a, label);
+    const name = this.rowName(a, view);
     const prog = a.program?.name;
     const idle = a.status === "idle" && !(view.nested ? view.lit?.agent === a.address : a.focused);
     return h_flex()

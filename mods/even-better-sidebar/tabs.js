@@ -23,3 +23,12 @@ export function litFor(focus, groups) {
   if (g.agents.length === 1) return { tab: g.tab, agent: g.agents[0].address, band: null };
   return { tab: g.tab, agent: null, band: "full" };
 }
+
+// What an agent's row is called. By "tab": its tab's name. By "title": the agent's live title,
+// unless someone named the tab, as Herdr's tab bar does. A tab called after its program counts as
+// unnamed, and several agents in one tab (`many`) keep their titles, which tell them apart.
+export function rowName({ by, tab, many = false, live, program, label }) {
+  const name = tab?.name || label;
+  const given = Boolean(tab?.named) && tab.name !== program && !many;
+  return by === "title" && !given ? live || name : name;
+}
