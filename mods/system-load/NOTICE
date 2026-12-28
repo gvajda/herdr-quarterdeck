@@ -2,4 +2,6 @@ System Load is a modified copy of the "system" mod from
 https://github.com/Lakris2407/herdr-mods (MIT License, see LICENSE).
 
 Changes: one machine can be pinned with { "machine": "<name>" } in this folder's
-local.json (not part of the repository), or a layout's props.machine.
+local.json (not part of the repository), or a layout's props.machine. When the shown machine
+is another one, this computer shows after it, and the divider is only between the two.
+A click opens the task-manager mod (upstream opens Activity Monitor).

@@ -50,6 +50,9 @@ that runs code or types into terminals, here or on another machine (`hc run`, `h
 
 - **Pin the load bar to one machine:** `{ "machine": "<name>" }` in
   `mods/system-load/local.json`. Without it the bar follows the selected space.
+  When that machine is a remote one, this computer's load shows next to it.
+- **Task manager:** click the load bar (or "Task manager" in the command palette) to see CPU and memory per agent
+  and terminal on every connected machine; click a row for the commands it runs.
 - **Quota details:** click the pace bar in a machine header.
 - `settings.json` uses the font Illinois Mono for terminals and the sidebar's numbers, and Lexend for the other panels. Without Illinois Mono, terminals fall back to JetBrains Mono and the sidebar's numbers to Geist Mono; without Lexend, install it or remove `ui_font`.
 
@@ -59,7 +62,9 @@ that runs code or types into terminals, here or on another machine (`hc run`, `h
 ## What runs
 
 - `quota-pace` runs `quota-axi --json` on each connected machine every 2 minutes.
-- `system-load` runs one `sh` script every 3 s on the shown machine (iostat/vm_stat on macOS, /proc on Linux).
+- `system-load` runs one `sh` script every 3 s on each shown machine (iostat/vm_stat on macOS, /proc on Linux).
+- `task-manager`, only while its window is open, runs one `perl` script every 3 s on each connected machine: it lists
+  processes with their commands, and reads `HC_TERMINAL_ID` from their environment to tell whose they are.
 - `better-alerts` reads an agent's screen with `hc read` when it needs you or finishes.
 - `even-better-sidebar` reads Claude Code transcripts on each machine for context and timing.
 - `open-ref` (`cmd-o`, and Cmd-click on a path in a terminal) reads the clipboard with `pbpaste` (cmd-o only) and checks the path with `sh` (`test -f`, `git rev-parse`) on the machine of the terminal.

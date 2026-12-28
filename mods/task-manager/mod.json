@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Task manager",
+  "overlay": { "kind": "window", "key": "task-manager", "width": 660, "height": 600 },
+  "palette": [{ "title": "Task manager", "command": "mod.open", "args": { "name": "task-manager" }, "words": "cpu memory ram process activity monitor load agents" }]
+}

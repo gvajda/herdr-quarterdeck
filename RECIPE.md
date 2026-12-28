@@ -45,7 +45,8 @@ machine's CPU and RAM. Desktop notifications say when an agent needs you.
   Even Better Sidebar does. `better-alerts` posts a desktop notification when an agent turns
   blocked, or done while you aren't looking at its tab; clicking it focuses that agent.
 - **Keys:** `cmd-g` toggles the Git panel (`layout:quarterdeck` section, `tabs-graph.graph`).
-- **Load bar:** follows the selected space's machine, or a pinned one (`mods/system-load/local.json`).
+- **Load bar:** follows the selected space's machine, or a pinned one (`mods/system-load/local.json`),
+  then this computer. A click opens `task-manager`: CPU and memory per agent.
 
 ## Built from
 

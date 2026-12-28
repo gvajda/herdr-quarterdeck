@@ -1,5 +1,6 @@
 // CPU, memory and GPU load in the status bar: a small live graph and a percent for each.
-// Follows the selected space's machine. macOS reads `iostat`, `vm_stat`, `sysctl` and `ioreg`;
+// Follows the selected space's machine (or a pinned one), and shows this computer after it when that
+// machine is another one. macOS reads `iostat`, `vm_stat`, `sysctl` and `ioreg`;
 // Linux reads /proc and, inside a container, its cgroup limits (see load.js). Windows reads PowerShell counters (see windows.js).
 // None need root.
 import { View, div } from "gpui-kit";
@@ -15,13 +16,27 @@ const GIVE_UP = 60000;
 // Calm unless it stays high: the numbers and graphs are quiet, and a metric takes the quota bars'
 // scale (colors.js) only after about 30 s at 80% or more. It stops at orange: a busy machine is not a
 // failure, and red stays for what needs you.
-const monitor = () => exec("open", ["-a", "Activity Monitor"]).catch(() => {});
+const details = () => run("mod.open", { name: "task-manager" }); // again: closes it
 const tone = (history, pct, r) => sustained(history) ? level(pct, r, { cap: "hot" }) : null;
 
 // The selected space's machine, as the quota mod finds it: null locally, else its name.
 // One machine can be pinned: { "machine": "<name>" } in this folder's local.json (kept out of git),
 // or a layout's props.machine. Without either it follows the selected space.
 const currentMachine = (pin) => pin ?? props()?.machine ?? spaces().find(s => s.active)?.machine ?? null;
+
+// The machines to show, in order: that one, then this computer (null) when it is another.
+const shownMachines = (pin) => { const m = currentMachine(pin); return m === null ? [null] : [m, null]; };
+
+// One machine's reads. Each machine has its own, so graphs never mix and a slow machine never
+// holds up another; a late reply for a machine no longer shown lands in a meter nobody draws.
+const newMeter = (machine) => ({ machine, history: { cpu: [], ram: [], gpu: [] }, last: null, at: null, error: null, loading: false });
+
+// Rough width of one machine's numbers at zoom 1, to choose what fits a narrow bar.
+const meterWidth = (m, { graphs, gpu }) => {
+  const n = gpu && !(m.last && !m.last.gpu) ? 3 : 2;
+  return n * (graphs ? 84 : 47) + (n - 1) * (graphs ? 12 : 8);
+};
+const labelWidth = (name) => name ? 14 + name.length * 7 : 0;
 
 // The last HISTORY reads as thin columns, newest on the right, tallest at 100%.
 // Height carries the load; the columns take the metric's color only while it stays high.
@@ -41,19 +56,21 @@ export default class System extends View {
       try { this.pin = JSON.parse((await readTextFile(`${appHome()}/mods/system-load/local.json`)) ?? "{}").machine ?? null; }
       catch { /* no pin */ }
     });
-    this.machine = currentMachine(this.pin);
-    this.reset();
-    this.refresh(cx);
-    cx.timer.every(EVERY, cx => this.refresh(cx));
-    // Switching spaces needs no exec to notice, so check often and read the new machine at once.
-    cx.timer.every(WATCH, cx => {
-      const m = currentMachine(this.pin);
-      if (m === this.machine) return;
-      this.machine = m;
-      this.reset();
-      cx.notify();
-      this.refresh(cx);
-    });
+    this.meters = [];
+    this.sync(cx);
+    cx.timer.every(EVERY, cx => this.meters.forEach(m => this.refresh(m, cx)));
+    // Switching spaces needs no exec to notice, so check often and read a new machine at once.
+    cx.timer.every(WATCH, cx => { if (this.sync(cx)) cx.notify(); });
+  }
+
+  // Match the meters to the machines to show; a machine that stays keeps its graphs.
+  sync(cx) {
+    const want = shownMachines(this.pin);
+    if (want.length === this.meters.length && want.every((m, i) => m === this.meters[i].machine)) return false;
+    const old = this.meters;
+    this.meters = want.map(m => old.find(o => o.machine === m) ?? newMeter(m));
+    for (const m of this.meters) if (!old.includes(m)) this.refresh(m, cx);
+    return true;
   }
 
   // pane.go can land here, as on the runners chip: Enter or Space does what a click does.
@@ -68,79 +85,82 @@ export default class System extends View {
     cx.stop_propagation();
   }
 
-  // One machine's graphs never mix with another's.
-  reset() {
-    this.history = { cpu: [], ram: [], gpu: [] };
-    this.last = null;
-    this.at = null;
-    this.error = null;
-  }
-
-  refresh(cx) {
-    if (this.loading) return;
-    this.loading = true;
-    const machine = this.machine;
+  refresh(meter, cx) {
+    if (meter.loading) return;
+    meter.loading = true;
     cx.spawn(async cx => {
       try {
-        const now = await readLoad(exec, machine, appWindow()?.platform);
-        // A late reply from the machine before a switch never replaces the new one's data.
-        if (machine !== this.machine) return;
-        this.last = now;
-        this.at = Date.now();
-        this.error = null;
+        const now = await readLoad(exec, meter.machine, appWindow()?.platform);
+        meter.last = now;
+        meter.at = Date.now();
+        meter.error = null;
         for (const key of ["cpu", "ram", "gpu"]) {
           if (!now[key]) continue;
-          this.history[key].push(now[key].pct);
-          if (this.history[key].length > HISTORY) this.history[key].shift();
+          meter.history[key].push(now[key].pct);
+          if (meter.history[key].length > HISTORY) meter.history[key].shift();
         }
       } catch (e) {
-        if (machine !== this.machine) return;
-        this.error = String(e.message ?? e);
+        meter.error = String(e.message ?? e);
         // A machine that has not answered for a while shows as unavailable, not as old numbers.
-        if (this.at && Date.now() - this.at > GIVE_UP) { this.history = { cpu: [], ram: [], gpu: [] }; this.last = null; }
+        if (meter.at && Date.now() - meter.at > GIVE_UP) { meter.history = { cpu: [], ram: [], gpu: [] }; meter.last = null; }
       }
       finally {
-        this.loading = false;
-        cx.notify();
-        // Switched while this read ran: read the new machine now, not on the next tick.
-        if (machine !== this.machine) this.refresh(cx);
+        meter.loading = false;
+        if (this.meters.includes(meter)) cx.notify();
       }
     });
   }
 
-  render(cx) {
-    const t = theme(), r = roles(t, t.chrome), now = this.last, machine = this.machine;
-    // Narrow status bar: drop the graphs first, then the GPU, so CPU and RAM always show.
-    // A remote machine's name takes room, and a machine without a GPU needs less.
-    const label = machine ? 14 + machine.length * 7 : 0;
-    const w = (this.width ?? Infinity) - label, graphs = w >= (now && !now.gpu ? 210 : 300), gpu = w >= 170;
-    const where = machine ? `${machine} · ` : "";
+  // One machine: its name (when `name` is given), then CPU, RAM and GPU.
+  group(meter, name, { graphs, gpu }, t, r) {
+    const { machine, last: now, error, history } = meter;
+    const id = machine ?? "local", where = name ? `${name} · ` : "";
     // A failed read keeps the last numbers, dimmed, with the error and their age in the tooltip.
-    const stale = Boolean(this.error) && Boolean(now);
-    const age = stale ? `Not updated for ${Math.round((Date.now() - this.at) / 1000)} s (${this.error}) · ` : "";
-    const spoken = now ? ["cpu", "ram", "gpu"].filter(k => now[k]).map(k => `${k.toUpperCase()} ${Math.round(now[k].pct)}%`).join(", ") : "";
-    const metric = (key, name) => {
+    const stale = Boolean(error) && Boolean(now);
+    const age = stale ? `Not updated for ${Math.round((Date.now() - meter.at) / 1000)} s (${error}) · ` : "";
+    const metric = (key, label) => {
       const m = now?.[key];
       if (now && !m) return null;
-      const color = m ? tone(this.history[key], m.pct, r) : null;
+      const color = m ? tone(history[key], m.pct, r) : null;
       const high = color ? ` · high for ${Math.round(EVERY * 10 / 1000)} s or more` : "";
-      return h_flex().id(`sys-${key}`).gap(5).items_center().flex_none().tooltip(age + where + (m?.tip ?? name) + high).when(stale, el => el.opacity(0.45))
-        .child(div().text_size(11).text_color(r.hint).child(name))
-        .when(graphs, el => el.child(graph(this.history[key], r, color)))
+      return h_flex().id(`sys-${id}-${key}`).gap(5).items_center().flex_none().tooltip(age + where + (m?.tip ?? label) + high).when(stale, el => el.opacity(0.45))
+        .child(div().text_size(11).text_color(r.hint).child(label))
+        .when(graphs, el => el.child(graph(history[key], r, color)))
         .child(div().min_w(26).text_size(11).text_color(color ?? r.sub).child(m ? `${Math.round(m.pct)}%` : "–"));
     };
-    return h_flex().id("system").size_full().px(graphs ? 12 : 8).gap(graphs ? 12 : 8).items_center().justify_end().overflow_hidden()
+    return h_flex().id(`sys-${id}`).h_full().flex_none().gap(graphs ? 12 : 8).items_center()
+      .cursor_pointer().on_click(() => details()).role("button")
+      .when(Boolean(name), el => el.child(div().id(`sys-${id}-name`).flex_none().text_size(10).font_semibold().text_color(machine ? t.accent : r.sub)
+        .tooltip(`Load on ${machine ?? "this computer"}`).child(name)))
+      .when(Boolean(error) && !now, el => el.child(div().id(`sys-${id}-error`).text_color(r.hint).tooltip(where + error).child("System load unavailable")))
+      .when(!error || Boolean(now), el => el.children([metric("cpu", "CPU"), metric("ram", "RAM"), gpu && metric("gpu", "GPU")].filter(Boolean)));
+  }
+
+  render(cx) {
+    const t = theme(), r = roles(t, t.chrome);
+    // This computer needs a name only beside another machine.
+    const all = this.meters.map(m => ({ meter: m, name: m.machine ?? (this.meters.length > 1 ? "This computer" : null) }));
+    // Narrow status bar: drop the graphs first, then the GPU, then this computer, so the first
+    // machine's CPU and RAM always show.
+    const width = this.width ?? Infinity;
+    const fits = (list, o) => list.reduce((sum, { meter, name }) => sum + labelWidth(name) + meterWidth(meter, o), 24 + (list.length - 1) * 25) <= width;
+    const looks = [{ graphs: true, gpu: true }, { graphs: false, gpu: true }, { graphs: false, gpu: false }];
+    const [list, look] = [all, all.slice(0, 1)].flatMap(l => looks.map(o => [l, o])).find(([l, o]) => fits(l, o)) ?? [all.slice(0, 1), looks[2]];
+    const gap = look.graphs ? 12 : 8;
+    const spoken = list.map(({ meter: { machine, last } }) => {
+      const load = last ? ["cpu", "ram", "gpu"].filter(k => last[k]).map(k => `${k.toUpperCase()} ${Math.round(last[k].pct)}%`).join(", ") : "unavailable";
+      return `System load on ${machine ?? "this computer"}: ${load}.`;
+    }).join(" ");
+    return h_flex().id("system").size_full().px(gap).gap(gap).items_center().justify_end().overflow_hidden()
       .bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(r.sub)
       .on_size_change((size, cx) => { const w = size.width / (settings().zoom || 1); if (w !== this.width) { this.width = w; cx.notify(); } })
-      // Activity Monitor only makes sense for this Mac.
-      .when(!machine, el => el.cursor_pointer().on_click(() => monitor()).role("button"))
-      .accessibility_label(`System load on ${machine ?? "this computer"}: ${spoken || "unavailable"}.${machine ? "" : " Enter opens Activity Monitor."}`)
-      .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx, () => { if (!machine) monitor(); }))
+      .accessibility_label(`${spoken} Enter opens the task manager.`)
+      .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx, details))
       .when(this.handle.is_focused(), el => el.border_2().border_color(readable(t.accent, t.chrome, 3)))
-      .when(Boolean(machine), el => el.child(div().id("sys-machine").flex_none().text_size(10).font_semibold().text_color(t.accent)
-        .tooltip(`Load on ${machine}, the selected space's machine`).child(machine)))
-      .when(Boolean(this.error) && !now, el => el.child(div().id("sys-error").text_color(r.hint).tooltip(where + this.error).child("System load unavailable")))
-      .when(!this.error || Boolean(now), el => el.children([metric("cpu", "CPU"), metric("ram", "RAM"), gpu && metric("gpu", "GPU")].filter(Boolean)))
-      .child(div().w(1).h(12).ml(2).flex_none().bg(t.border));
+      // A divider only between two machines.
+      .children(list.flatMap(({ meter, name }, i) => [
+        ...(i ? [div().w(1).h(12).flex_none().bg(t.border)] : []),
+        this.group(meter, name, look, t, r),
+      ]));
   }
 }

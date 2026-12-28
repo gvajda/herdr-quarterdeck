@@ -24,6 +24,7 @@
 !/mods/ray-notes/
 !/mods/system-load/
 !/mods/tabs-graph/
+!/mods/task-manager/
 !/themes/
 /themes/*
 !/themes/catppuccin-*.json
