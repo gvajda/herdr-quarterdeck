@@ -226,6 +226,10 @@ export default class Notes extends View {
     const body = cleanBlock(text.slice(r.start, r.end));
     if (!body) return;
     this.sending = true;
+    this.slow = false;
+    const n = this.sendNo = (this.sendNo ?? 0) + 1;
+    // hc send holds for an unfinished draft (herdr-core's draft_wait) or a stalled link: say so.
+    cx.timer.after(4000, (cx) => { if (this.sending && this.sendNo === n) { this.slow = true; cx.notify(); } });
     cx.notify();
     const ok = await sendTo(agent, body);
     this.sending = false;
@@ -271,7 +275,7 @@ export default class Notes extends View {
           .tooltip(agent ? tr("Send to {who} (⌘↵): the selection, or the part between --- lines", { who: label(agent) }) : tr("No agent in the focused pane"))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => cx.spawn(async (cx) => this.send(cx)))
-          .child(this.sending ? tr("Sending…") : tr("Send"))))
+          .child(this.sending ? (this.slow ? tr("Waiting for draft or link…") : tr("Sending…")) : tr("Send"))))
         .when(!this.error, (el) => el.child(div().id("note-saved").flex_none().size(6).rounded(3).bg(t.muted)
           .opacity(this.dot)
           .tooltip(this.dot > DOT_SAVED ? tr("Unsaved changes") : tr("Saved"))))

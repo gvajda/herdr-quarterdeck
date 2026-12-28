@@ -91,6 +91,10 @@ export default class Composer extends View {
     const agent = this.agent(), text = this.editor.value().trimEnd();
     if (this.sending || !agent || !text.trim()) return;
     this.sending = true;
+    this.slow = false;
+    const n = this.sendNo = (this.sendNo ?? 0) + 1;
+    // hc send holds for an unfinished draft (herdr-core's draft_wait) or a stalled link: say so.
+    cx.timer.after(4000, (cx) => { if (this.sending && this.sendNo === n) { this.slow = true; cx.notify(); } });
     cx.notify();
     if (this.compose) {
       this.given = true;
@@ -140,6 +144,6 @@ export default class Composer extends View {
           .when(ready, (el) => el.hover((s) => s.opacity(0.9)))
           .on_mouse_down("left", stop)
           .on_click((_e, cx) => cx.spawn(async (cx) => this.send(cx)))
-          .child(this.sending ? "Sending…" : "Send")));
+          .child(this.sending ? (this.slow ? "Waiting for draft or link…" : "Sending…") : "Send")));
   }
 }
